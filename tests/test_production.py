@@ -269,10 +269,17 @@ class ProductionTests(unittest.TestCase):
         source=Path(self.temp.name)/'src.mp4'
         subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','testsrc=size=320x568:rate=10','-t','2','-pix_fmt','yuv420p',str(source)],check=True)
         with source.open('rb') as f:production.upload(self.ident,f,source.stat().st_size)
+        original = production.preview_frame(self.ident, 1)
         production.update_project({'id':self.ident,'blurs':[{'x':0.1,'y':0.6,'w':0.8,'h':0.05}]})
         png=production.preview_frame(self.ident,'1')
         self.assertTrue(png.startswith(b'\x89PNG'))
+        self.assertNotEqual(png, original)
         self.assertTrue(production.preview_frame(self.ident,'nan').startswith(b'\x89PNG'))
+        self.assertEqual(production.preview_frame(self.ident, 1, {'blurs': []}), original)
+        self.assertEqual(production.preview_frame(self.ident, 1), png)
+        production.update_project({'id': self.ident, 'blurs': []})
+        self.assertEqual(production.project(self.ident)['document']['blurs'], [])
+        self.assertEqual(production.preview_frame(self.ident, 1), original)
     def test_caption_timeline(self):
         items=production.cues([{'text':'둘째','start':3,'pos':'middle','look':'box','y':10},{'text':' 첫 *줄* ','sub':'first line','start':0,'pos':'top','look':'accent'},{'text':'','start':5}])
         self.assertEqual([c['text'] for c in items],['첫 *줄*','둘째'])

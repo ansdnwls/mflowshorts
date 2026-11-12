@@ -662,7 +662,7 @@ function blurToolStatus(){
     const letters=lettersReady?'정밀 글자 제거 사용 가능':'서버에서 정밀 글자 제거를 사용할 수 없어요.';
     $('#blur-status').textContent=`${ai} · ${letters}`;
 }
-function renderBlurs(){$('#preview-blurs').innerHTML=blurBoxes.map((b,i)=>`<div class="blur-box mode-${b.mode||'erase'}" data-blur="${i}" style="left:${b.x*100}%;top:${b.y*100}%;width:${b.w*100}%;height:${b.h*100}%"><span>${i+1}</span><i data-blur-resize="${i}"></i></div>`).join('');const px=(v,size)=>Math.round(v*size);$('#blur-list').innerHTML=blurBoxes.map((b,i)=>`<div class="blur-row"><div class="blur-line"><b>박스 ${i+1}</b><select data-blur="${i}" data-k="mode">${Object.entries(BLUR_MODE).map(([k,v])=>`<option value="${k}" ${(b.mode||'erase')===k?'selected':''} ${(k==='text'&&!productionState?.letters_ready)||(k==='ai'&&!productionState?.ai_ready)?'disabled':''}>${v}</option>`).join('')}</select><label>시작<input type="number" min="0" max="60" step="0.5" value="${b.start}" data-blur="${i}" data-k="start">초</label><label>끝<input type="number" min="0" max="60" step="0.5" value="${b.end}" data-blur="${i}" data-k="end">초</label><button type="button" class="outline" data-blur-remove="${i}">✕ 삭제</button></div><div class="blur-line fine"><span>미세 조정(px)</span>${[['x','가로',1080],['y','세로',1920],['w','너비',1080],['h','높이',1920]].map(([k,label,size])=>`<label>${label}<input type="number" step="2" min="0" max="${size}" value="${px(b[k],size)}" data-blur="${i}" data-k="${k}" data-size="${size}"></label>`).join('')}</div></div>`).join('');$('#blur-add').disabled=blurBoxes.length>=6;$('#blur-check').hidden=!blurBoxes.length;blurToolStatus();}
+function renderBlurs(){$('#preview-blurs').innerHTML=blurBoxes.map((b,i)=>`<div class="blur-box mode-${b.mode||'erase'}" data-blur="${i}" style="left:${b.x*100}%;top:${b.y*100}%;width:${b.w*100}%;height:${b.h*100}%"><span>${i+1}</span><i data-blur-resize="${i}"></i></div>`).join('');const px=(v,size)=>Math.round(v*size);$('#blur-list').innerHTML=blurBoxes.map((b,i)=>`<div class="blur-row"><div class="blur-line"><b>박스 ${i+1}</b><select data-blur="${i}" data-k="mode">${Object.entries(BLUR_MODE).map(([k,v])=>`<option value="${k}" ${(b.mode||'erase')===k?'selected':''} ${(k==='text'&&!productionState?.letters_ready)||(k==='ai'&&!productionState?.ai_ready)?'disabled':''}>${v}</option>`).join('')}</select><label>시작<input type="number" min="0" max="60" step="0.5" value="${b.start}" data-blur="${i}" data-k="start">초</label><label>끝<input type="number" min="0" max="60" step="0.5" value="${b.end}" data-blur="${i}" data-k="end">초</label><button type="button" class="outline" data-blur-remove="${i}">원본 복구</button></div><div class="blur-line fine"><span>미세 조정(px)</span>${[['x','가로',1080],['y','세로',1920],['w','너비',1080],['h','높이',1920]].map(([k,label,size])=>`<label>${label}<input type="number" step="2" min="0" max="${size}" value="${px(b[k],size)}" data-blur="${i}" data-k="${k}" data-size="${size}"></label>`).join('')}</div></div>`).join('');$('#blur-add').disabled=blurBoxes.length>=6;$('#blur-check').hidden=!blurBoxes.length;$('#blur-restore-all').disabled=!blurBoxes.length;blurToolStatus();}
 function addRemovalBox(mode){
     if(blurBoxes.length>=6)return;
     const layout=$('#production-form').elements.layout.value||'band';
@@ -715,7 +715,23 @@ async function checkProductionFrame(event){
 }
 $('#blur-check').onclick=checkProductionFrame;
 $('#preview-frame').onclick=()=>{$('#preview-frame').hidden=true;};
-$('#blur-list').addEventListener('click',e=>{const b=e.target.closest('[data-blur-remove]');if(!b)return;blurBoxes.splice(Number(b.dataset.blurRemove),1);renderBlurs();markDirty();});
+function restoreErasedAreas(index){
+    if(!blurBoxes.length||workflowBusy||$('#production-fields').disabled)return;
+    recordEdit();
+    if(index===undefined)blurBoxes=[];
+    else blurBoxes.splice(index,1);
+    $('#preview-frame').hidden=true;
+    renderBlurs();
+    markDirty();
+    if(index!==undefined)$('#blur-list').querySelector('[data-blur-remove="'+index+'"]')?.focus();
+    if(!blurBoxes.length)$('#blur-add').focus();
+    message(index===undefined?'모든 지우개 영역을 원본으로 복구했어요.':'선택한 지우개 영역을 원본으로 복구했어요.');
+}
+$('#blur-restore-all').onclick=()=>restoreErasedAreas();
+$('#blur-list').addEventListener('click',event=>{
+    const button=event.target.closest('[data-blur-remove]');
+    if(button)restoreErasedAreas(Number(button.dataset.blurRemove));
+});
 $('#preview-blurs').addEventListener('pointerdown',e=>{const box=e.target.closest('[data-blur]');if(!box)return;e.preventDefault();const i=Number(box.dataset.blur),resize=!!e.target.closest('[data-blur-resize]');const phone=$('.phone-preview');const W=phone.clientWidth,H=phone.clientHeight;const start={...blurBoxes[i]},sx=e.clientX,sy=e.clientY;box.setPointerCapture(e.pointerId);
 const move=ev=>{const dx=(ev.clientX-sx)/W,dy=(ev.clientY-sy)/H;const b=blurBoxes[i];if(resize){b.w=Math.min(Math.max(start.w+dx,0.03),1-b.x);b.h=Math.min(Math.max(start.h+dy,0.015),1-b.y);}else{b.x=Math.min(Math.max(start.x+dx,0),1-b.w);b.y=Math.min(Math.max(start.y+dy,0),1-b.h);}for(const k of ['x','y','w','h'])b[k]=Math.round(b[k]*10000)/10000;Object.assign(box.style,{left:b.x*100+'%',top:b.y*100+'%',width:b.w*100+'%',height:b.h*100+'%'});};
 const up=()=>{box.removeEventListener('pointermove',move);box.removeEventListener('pointerup',up);box.removeEventListener('pointercancel',up);markDirty();};
@@ -1833,8 +1849,8 @@ function captureEdit(){
 
 function syncEditButtons(pending=false){
     const locked=$('#production-fields').disabled;
-    editUndo.disabled=$('#cue-undo').disabled=locked||(!editHistory.past.length&&!pending);
-    editRedo.disabled=$('#cue-redo').disabled=locked||pending||!editHistory.future.length;
+    editUndo.disabled=$('#cue-undo').disabled=$('#blur-undo').disabled=locked||(!editHistory.past.length&&!pending);
+    editRedo.disabled=$('#cue-redo').disabled=$('#blur-redo').disabled=locked||pending||!editHistory.future.length;
 }
 
 function rebaseEditHistory(sameProject,keepHistory){
@@ -1926,6 +1942,8 @@ editForm.addEventListener('change',event=>{
 });
 editUndo.onclick=()=>stepEdit(false);
 editRedo.onclick=()=>stepEdit(true);
+$('#blur-undo').onclick=()=>stepEdit(false);
+$('#blur-redo').onclick=()=>stepEdit(true);
 document.addEventListener('keydown',event=>{
     if(!productionDialog.open||event.defaultPrevented||event.isComposing||event.altKey||
        !(event.ctrlKey||event.metaKey)||$('#production-fields').disabled)return;
