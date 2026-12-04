@@ -12,6 +12,7 @@ import mimetypes
 import production
 import subtitle_translation
 import caption_drafts
+import highlights
 import reference_captions
 import shorts_bundle
 import publishing
@@ -514,6 +515,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'ok':True})
             if self.path == '/api/production/translate-subtitles':
                 return self.send_json({'lines': subtitle_translation.translate(data)})
+            if self.path == '/api/production/highlights':
+                return self.send_json(highlights.suggest(str(data.get('id','')),data.get('length',highlights.DEFAULT_LENGTH)))
             if self.path == '/api/production/caption-drafts':
                 return self.send_json({'lines': caption_drafts.build(data)})
             if self.path == '/api/production/frame':
