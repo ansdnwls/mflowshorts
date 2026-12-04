@@ -15,6 +15,7 @@ import uuid
 import zipfile
 import functools
 import traceback
+import unicodedata
 import audio_mixer
 import caption_drafts
 import manual_timeline
@@ -326,6 +327,7 @@ def update_project(data):
     script=str(data.get('script',doc['script'])).strip();headline=str(data.get('headline',doc['headline'])).strip()
     context=str(data.get('context',doc.get('context',''))).strip()
     source_url=str(data.get('source_url',doc.get('source_url',''))).strip()
+    post_caption=str(data.get('post_caption',doc.get('post_caption',''))).strip()
     credit=re.sub(r'\s+',' ',str(data.get('credit',doc.get('credit','')))).strip();cards=comments(data.get('comments',doc.get('comments',[])));boxes=blurs(data.get('blurs',doc.get('blurs',[])));timeline=cues(data.get('cues',doc.get('cues',[])))
     overlays=text_overlays(data.get('overlays',doc.get('overlays',[])))
     cuts=manual_timeline.clips(data.get('clips',doc.get('clips',[])),(doc.get('source') or {}).get('duration',0))
@@ -333,20 +335,21 @@ def update_project(data):
     mix=data.get('audio_mix',doc.get('audio_mix'))
     if mix is not None:mix=audio_mixer.settings(mix,audio_directory(p))
     if len(credit)>60:raise ValueError('출처 표시는 60자 이내로 입력하세요.')
+    if len(post_caption)>POST_CAPTION_LIMIT:raise ValueError(f'게시 설명은 {POST_CAPTION_LIMIT}자 이내로 입력하세요.')
     if len(textwrap.wrap(headline,18))>3:raise ValueError('상단 제목은 화면에서 3줄(약 50자) 이내여야 합니다. 줄여서 입력하세요.')
     if not title or len(title)>100 or not headline or len(headline)>60 or len(script)>800 or len(context)>2000 or len(source_url)>2048:raise ValueError('이름 100자·상단 제목 60자·대본 800자·맥락 메모 2000자 이내로 입력하세요.')
     if source_url:
         from urllib.parse import urlsplit
         u=urlsplit(source_url)
         if u.scheme!='https' or not u.hostname or u.username or u.password:raise ValueError('출처는 HTTPS 링크로 입력하세요.')
-    changes={'script':script,'headline':headline,'context':context,'source_url':source_url,
+    changes={'script':script,'headline':headline,'context':context,'source_url':source_url,'post_caption':post_caption,
              'credit':credit,'credit_on':bool(data.get('credit_on',doc.get('credit_on',True))),
              'comments':cards,'blurs':boxes,'cues':timeline,'overlays':overlays,'clips':cuts,
              'quotes':quotes,'audio_mix':mix,'settings':settings(data.get('settings',doc['settings']))}
     previous={key:doc.get(key) for key in changes}
     for key in ('comments','blurs','cues','overlays','clips','quotes'):
         previous[key]=doc.get(key,[])
-    for key in ('context','source_url','credit'):
+    for key in ('context','source_url','credit','post_caption'):
         previous[key]=doc.get(key,'')
     previous.update(credit_on=doc.get('credit_on',True),settings={**default_settings(),**doc['settings']})
     changed=title!=p['title'] or changes!=previous
@@ -376,12 +379,64 @@ def update_project(data):
         p['title']=title
         doc.update(changes,approved_hash=None)
         if mix is None:doc.pop('audio_mix',None)
-        p['status']='script_ready' if (script or cuts or mix) and doc['source'] else 'source_ready' if doc['source'] else 'draft'
+        p['status']='script_ready' if (script or cuts or mix or timeline) and doc['source'] else 'source_ready' if doc['source'] else 'draft'
         doc['message']='대본과 설정을 검토한 뒤 승인하세요.' if p['status']=='script_ready' else '원본과 대본을 준비하세요.'
         store(p)
     if data.get('save_template'):
         with CONNECT() as con:con.execute('UPDATE production_channels SET template=? WHERE id=?',(json.dumps(changes['settings']),p['channel_id']))
     return changed
+
+
+POST_CAPTION_LIMIT=5000  # YouTube description limit
+SHEET_FIELDS=('title','on_screen_title','post_caption','hashtags','duration_s','source_segments','on_screen_text','credit','audio','source_url')
+
+
+def sheet_clock(seconds):
+    """Source/output timecode as M:SS.s (H:MM:SS.s past an hour)."""
+    tenths=round(max(0.0,float(seconds))*10);minutes,tenths=divmod(tenths,600);hours,minutes=divmod(minutes,60)
+    clock=f'{minutes:02}:{tenths/10:04.1f}' if hours else f'{minutes}:{tenths/10:04.1f}'
+    return f'{hours}:{clock}' if hours else clock
+
+
+def source_segments(doc,plan,duration):
+    """Which parts of the source end up in the short, in output order."""
+    if doc.get('clips'):return [(c['start'],c['end']) for c in doc['clips']]
+    if plan:return [(c['source_start'],c['source_end']) for c in plan]
+    start=float(doc['settings']['start']);return [(start,start+duration)]
+
+
+def srt_lines(srt):
+    """'start-end text' for every SRT block, so the sheet lists exactly what was burned in."""
+    result=[]
+    for block in re.split(r'\n\s*\n',srt.strip()):
+        rows=block.splitlines()
+        if len(rows)<3 or '-->' not in rows[1]:continue
+        clock=[]
+        for stamp in rows[1].split('-->'):
+            h,m,rest=stamp.strip().split(':');sec,ms=rest.split(',')
+            clock.append(sheet_clock(int(h)*3600+int(m)*60+int(sec)+int(ms)/1000))
+        result.append(f"{clock[0]}-{clock[1]} "+' '.join(r.strip() for r in rows[2:]))
+    return result
+
+
+def upload_sheet(p,doc,plan,duration,audio,srt=''):
+    """One CSV row per short: what to paste into the upload form and what to show a reviewer.
+
+    Rows from several projects can be concatenated into one spreadsheet (same header)."""
+    import csv,io
+    caption=doc.get('post_caption','')
+    tags=' '.join(dict.fromkeys(re.findall(r'(?<![\w#])#[^\s#]+',caption)))
+    text=srt_lines(srt) if doc['settings'].get('captions',True) else []
+    row={'title':p['title'],'on_screen_title':doc['headline'],'post_caption':caption,'hashtags':tags,
+         'duration_s':f'{duration:.1f}',
+         'source_segments':'; '.join(f'{sheet_clock(a)}-{sheet_clock(b)}' for a,b in source_segments(doc,plan,duration)),
+         'on_screen_text':' | '.join(text),'credit':shown_credit(doc),'audio':audio,'source_url':doc.get('source_url','')}
+    buffer=io.StringIO()
+    writer=csv.DictWriter(buffer,fieldnames=SHEET_FIELDS,lineterminator='\r\n')
+    writer.writeheader()
+    # Same formula-injection guard as the discovery CSV export.
+    writer.writerow({k:("'"+v if isinstance(v,str) and v[:1] in ('=','+','-','@') else v) for k,v in row.items()})
+    return '\ufeff'+buffer.getvalue()
 
 
 def probe(path):
@@ -454,7 +509,7 @@ def fingerprint(doc, *, include_mix=True):
     # credit/comments only count when set, so projects approved before they existed stay approved.
     data={k:doc.get(k) for k in ('source','script','headline','settings')}
     data.update({k:doc[k] for k in ('analysis','generated_script') if doc.get(k)})
-    data.update({k:doc[k] for k in ('credit','comments','blurs','cues','overlays','clips','quotes') if doc.get(k)})
+    data.update({k:doc[k] for k in ('credit','comments','blurs','cues','overlays','clips','quotes','post_caption') if doc.get(k)})
     if include_mix and doc.get('audio_mix'):data['audio_mix']=doc['audio_mix']
     if not include_mix:data['settings']={key:value for key,value in doc['settings'].items() if key!='mute'}
     if doc.get('credit_on') is False:data['credit_on']=False
@@ -781,13 +836,17 @@ def cues(value):
 
 
 def cue_lines(text):
-    """Wrap one timeline line like the captions (about 12 characters a line, 3 lines at most)."""
+    """Wrap one timeline line like the captions (about 12 Korean characters a line).
+
+    Every word is kept: dropping lines silently cut English calls to action short on screen
+    while the SRT still had the whole sentence.
+    """
     lines,line=[],[]
     for word in caption_words(text):
-        if line and sum(len(w)+1 for w,_ in line)+len(word[0])>CAPTION_LINE_CHARS:lines.append(line);line=[]
+        if line and line_units(line,word)>CAPTION_LINE_CHARS:lines.append(line);line=[]
         line.append(word)
     if line:lines.append(line)
-    return lines[:3]
+    return lines
 
 
 def cue_events(items,style,layout,duration,shift=0):
@@ -831,7 +890,7 @@ def comments(value):
 def approve(project_id):
     p=project(project_id);doc=p['document']
     cuts=doc.get('clips') or []
-    if p['status']=='rendering' or not doc.get('source') or not (doc.get('script') or cuts or doc.get('audio_mix')):raise ValueError('원본과 대본, 편집 구간 또는 오디오 믹스를 준비한 뒤 승인하세요.')
+    if p['status']=='rendering' or not doc.get('source') or not (doc.get('script') or cuts or doc.get('audio_mix') or doc.get('cues')):raise ValueError('원본과 대본, 자막 타임라인, 편집 구간 또는 오디오 믹스를 준비한 뒤 승인하세요.')
     if cuts and doc.get('generated_script'):raise ValueError('수동 구간 편집과 생성 대본의 음성 맞춤 편집은 별도 프로젝트에서 사용하세요.')
     if not cuts and doc['settings']['start']>=doc['source']['duration']:raise ValueError('시작 시간이 원본 길이보다 깁니다.')
     if not cuts and (doc.get('analysis') or doc.get('generated_script')):
@@ -1025,12 +1084,38 @@ def title_lines(headline):
     return textwrap.wrap(headline,TITLE_FITS[-1][0]),TITLE_FITS[-1][1]
 
 
+def char_units(char):
+    """On-screen width of one character in Korean-letter units. Latin letters and digits are about half as wide."""
+    return 1.0 if unicodedata.east_asian_width(char) in ('W','F') else 0.55
+
+
+def text_units(text):
+    return sum(char_units(c) for c in text)
+
+
+def fitting_prefix(word,limit):
+    """How many leading characters of a word fit in limit units (at least one)."""
+    total=0.0
+    for index,char in enumerate(word):
+        total+=char_units(char)
+        if total>limit:return max(1,index)
+    return len(word)
+
+
+def line_units(line,word):
+    """Width of the line after appending word. A space next to a Korean word counts as a full letter, as before."""
+    words=[w for w,_ in line]+[word[0]]
+    gaps=sum(1.0 if any(char_units(c)==1.0 for c in w) else 0.55 for w in words[1:])
+    return sum(text_units(w) for w in words)+gaps
+
+
 def caption_words(script):
     """Split the script into (word, highlighted) pairs. Words wrapped in *asterisks* are highlighted."""
     words=[]
     for index,part in enumerate(re.split(r'\*([^*]+)\*',script)):
         for word in part.split():
-            while len(word)>CAPTION_LINE_CHARS:words.append((word[:CAPTION_LINE_CHARS],index%2==1));word=word[CAPTION_LINE_CHARS:]
+            while text_units(word)>CAPTION_LINE_CHARS:
+                cut=fitting_prefix(word,CAPTION_LINE_CHARS);words.append((word[:cut],index%2==1));word=word[cut:]
             if word:words.append((word.replace('*',''),index%2==1))
     return [w for w in words if w[0]]
 
@@ -1039,7 +1124,7 @@ def caption_chunks(script):
     """Group words into on-screen captions of up to two lines each."""
     chunks,lines,line=[],[],[]
     for word in caption_words(script):
-        if line and sum(len(w)+1 for w,_ in line)+len(word[0])>CAPTION_LINE_CHARS:
+        if line and line_units(line,word)>CAPTION_LINE_CHARS:
             lines.append(line);line=[]
             if len(lines)==2:chunks.append(lines);lines=[]
         line.append(word)
@@ -1462,7 +1547,7 @@ def render(p):
         result=probe(output)
         if result['width']!=WIDTH or result['height']!=HEIGHT:raise ValueError('render size')
         manifest={'version':1,'title':p['title'],'headline':doc['headline'],'script':doc['script'],'settings':cfg,'source_url':doc.get('source_url',''),'context':doc.get('context',''),'duration':duration,'caption_timing':'manual timeline' if doc.get('cues') else 'equal segments; not speech aligned','narration':'original audio only; no synthetic voice','blurs':doc.get('blurs') or [],'cues':doc.get('cues') or [],'credit':doc.get('credit',''),'credit_on':doc.get('credit_on',True),'approved_hash':doc['approved_hash']}
-        archive_files=['short.mp4','captions.srt','project.json']
+        archive_files=['short.mp4','captions.srt','project.json','upload-sheet.csv']
         if bundle:=doc.get('shorts_bundle'):
             with CONNECT() as con:
                 channel=con.execute('SELECT name FROM production_channels WHERE id=?',(p['channel_id'],)).fetchone()
@@ -1506,6 +1591,12 @@ def render(p):
                 raise ToolError('최종 MP4 오디오가 무음이거나 클리핑됐습니다.')
             manifest.update(narration=bundle_voice,caption_timing='measured sentence WAV duration',
                             bundle_audio_qa=stats)
+        # A mixer with no added clip (only original-audio volume/ducking) is still original audio only.
+        added=[key for key in audio_mixer.TRACKS if ((doc.get('audio_mix') or {}).get(key) or {}).get('clip') and not doc['audio_mix'][key].get('muted')]
+        if not result['audio']:audio_label='no audio'
+        elif isinstance(manifest['narration'],str) and manifest['narration'].startswith('original audio only') and not added:audio_label='original audio only'
+        else:audio_label='original audio + '+(', '.join(added) or 'narration')
+        (run/'upload-sheet.csv').write_text(upload_sheet(p,doc,plan,duration,audio_label,srt),encoding='utf-8',newline='')
         (run/'project.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
         with zipfile.ZipFile(run/'project.zip','w',compression=zipfile.ZIP_STORED) as archive:
             for name in archive_files:archive.write(run/name,name)
