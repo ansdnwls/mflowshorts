@@ -132,6 +132,8 @@ def tiktok_search(task):
 
 def share_error(exc):
     detail=str(exc).lower()
+    if any(word in detail for word in ('javascript runtime','js runtime','n challenge','ejs')):
+        return 'YouTube 영상을 받으려면 deno와 yt-dlp-ejs가 필요합니다. scripts\\install_windows.cmd를 다시 실행하세요.'
     if any(word in detail for word in ('certificate','ssl','tls')):
         return '플랫폼의 TLS 연결을 확인할 수 없습니다.'
     if any(word in detail for word in ('cookies','login','log in','sign in','captcha','verification')):
@@ -163,6 +165,13 @@ def public_share_fallback(task,url,result):
     except ValueError as exc:
         return {**result,'message':str(exc)}
     return {**result,'status':'downloaded','filename':filename}
+
+
+def youtube_height(seconds):
+    """Largest height that keeps a YouTube download under the 200MB limit."""
+    if not isinstance(seconds,(int,float)) or seconds<=240:
+        return 1080
+    return 720 if seconds<=900 else 360
 
 
 def import_share(task):
@@ -223,10 +232,14 @@ def import_share(task):
         if max(progress.get('downloaded_bytes') or 0,progress.get('total_bytes') or 0)>limit:
             raise MediaError('size_limit','다운로드 제한 200MB를 초과했습니다.')
     seconds=info.get('duration')
-    height=360 if isinstance(seconds,(int,float)) and seconds>300 else 720
+    height=youtube_height(seconds) if platform=='YouTube' else 360 if isinstance(seconds,(int,float)) and seconds>300 else 720
     resolution=f'[height<=?{height}]'
+    single=f'b[ext=mp4][vcodec^=avc1]{resolution}'
+    merged=f'bv[ext=mp4][vcodec^=avc1]{resolution}+ba[ext=m4a]'
+    # YouTube's single-file MP4 is 360p, so prefer separate video+audio there (FFmpeg merges them).
+    order=(merged,single) if platform=='YouTube' else (single,merged)
     options.update({'ignore_no_formats_error':False,'outtmpl':str(directory/'video.%(ext)s'),
-                    'format':f'b[ext=mp4][vcodec^=avc1]{resolution}/bv[ext=mp4][vcodec^=avc1]{resolution}+ba[ext=m4a]/b[ext=mp4]{resolution}/b{resolution}',
+                    'format':'/'.join(order)+f'/b[ext=mp4]{resolution}/b{resolution}',
                     'merge_output_format':'mp4','max_filesize':limit,'noprogress':True,
                     'progress_hooks':[enforce_size],'restrictfilenames':True})
     if platform=='Bilibili':
