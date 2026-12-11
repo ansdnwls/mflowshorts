@@ -26,6 +26,8 @@ import workflow
 import comment_picker
 import cc_library
 import gemini_ai
+import separate
+import combo
 import os
 import sqlite3
 import threading
@@ -374,6 +376,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/api/scenes/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(scene_analysis.state(query.get('id',[''])[0]))
+        if self.path.startswith('/api/separate/state?'):
+            query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self.send_json(separate.state(query.get('id',[''])[0]))
         if self.path.startswith('/api/gemini/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(gemini_ai.state(query.get('id',[''])[0]))
@@ -429,6 +434,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.suffix=='.source':
                 with path.open('rb') as source_file:
                     if source_file.read(4)==b'\x1a\x45\xdf\xa3':mime='video/webm'
+            if path.suffix=='.audio':
+                with path.open('rb') as audio_file:head=audio_file.read(12)
+                mime=('audio/wav' if head[:4]==b'RIFF' else 'audio/mpeg' if head[:3]==b'ID3' or head[:2] in (b'\xff\xfb',b'\xff\xf3',b'\xff\xf2')
+                      else 'audio/ogg' if head[:4]==b'OggS' else 'audio/flac' if head[:4]==b'fLaC' else 'audio/webm' if head[:4]==b'\x1a\x45\xdf\xa3' else 'audio/mp4')
             self.send_response(status);self.send_header('Content-Type',mime);self.send_header('Accept-Ranges','bytes');self.send_header('Content-Length',str(end-start+1))
             if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
             if query.get('download')==['1'] or path.suffix=='.zip':self.send_header('Content-Disposition','attachment; filename='+{'.zip':'project.zip','.wav':'narration.wav','.json':'analysis.json'}.get(path.suffix,'short.mp4'))
@@ -454,10 +463,10 @@ class Handler(BaseHTTPRequestHandler):
             with path.open('rb') as file: shutil.copyfileobj(file,self.wfile)
             return
         if self.path == '/api/cc/state' or self.path.startswith('/api/cc/state?'):
-            cc_library.sync_render_status()
+            cc_library.sync_render_status();combo.sync()
             key=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key',[''])[0]
             return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),'gemini_ready':gemini_ai.configured(),
-                                   'media_installed':MEDIA_PYTHON.is_file()})
+                                   'media_installed':MEDIA_PYTHON.is_file(),'combos':combo.jobs()})
         if self.path == '/api/state': return self.send_json(state())
         if self.path == '/api/export':
             snapshot = state()
@@ -471,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
                  '/ranking':'ranking.html','/ranking.js':'ranking.js',
-                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js'}
+                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js','/timeline-live.js':'timeline-live.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
         body = (ROOT/'web'/name).read_bytes()
@@ -534,7 +543,13 @@ class Handler(BaseHTTPRequestHandler):
                                                       data.get('show_original') is True))
             if self.path == '/api/gemini/voice':
                 return self.send_json(gemini_ai.start_voice(str(data.get('id','')),data.get('engine'),
-                                                            data.get('source_volume',25)),202)
+                                                            data.get('source_volume',25),
+                                                            background=data.get('background') if isinstance(data.get('background'),bool) else None),202)
+            if self.path == '/api/separate':
+                return self.send_json(separate.start(str(data.get('id','')),data.get('engine') or None,
+                                                     data.get('volume',100)),202)
+            if self.path == '/api/separate/use':
+                return self.send_json(separate.use(str(data.get('id','')),data.get('volume',0)))
             if self.path == '/api/scenes/start':
                 ident=scene_analysis.start(str(data.get('project_id','')),data.get('action'),data.get('interval',2))
                 return self.send_json({'id':ident},202)
@@ -622,6 +637,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/cc/search':
                 if not os.environ.get('YOUTUBE_API_KEY'): raise ValueError('CC 영상 검색에는 YOUTUBE_API_KEY가 필요해요. 서버를 켜기 전에 set YOUTUBE_API_KEY=키 를 입력하세요.')
                 return self.send_json(cc_library.search(data,youtube,bool(data.get('force'))))
+            if self.path == '/api/cc/combo':
+                return self.send_json(combo.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/cc/start':
                 return self.send_json(cc_library.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/media/jobs': return self.send_json({'job_id':start_media_job(data)},202)
