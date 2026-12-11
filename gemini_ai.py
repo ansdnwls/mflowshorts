@@ -26,6 +26,7 @@ import audio_mixer
 import manual_timeline
 import narration
 import production
+import separate
 
 API = 'https://generativelanguage.googleapis.com/v1beta/models/'
 MAX_INLINE = 18 * 1024 * 1024
@@ -390,7 +391,7 @@ DUB_VOLUME = 0
 NARRATION_VOLUME = 25
 
 
-def voice(project_id, engine_name=None, source_volume=NARRATION_VOLUME):
+def voice(project_id, engine_name=None, source_volume=NARRATION_VOLUME, background=None):
     """Read every caption line aloud at its own time and put the result on the narration track."""
     p = production.project(project_id)
     if p['status'] == 'rendering':
@@ -438,14 +439,24 @@ def voice(project_id, engine_name=None, source_volume=NARRATION_VOLUME):
     result['voice'] = {'engine': engine.name, 'mock': bool(engine.mock), 'tempo': tempo,
                        'at': production.now(), 'lines': [
                            {'text': text, 'start': at, 'end': end} for text, (at, end) in zip(texts, placed)]}
+    kept = ''
+    if background is not None:
+        # Dub: original voices out, but the background sound (street, crowd, music) stays.
+        if background and not source_volume:
+            engine_used = separate.keep_background(project_id)
+            kept = (f' 배경음은 남겼어요({separate.ENGINE_NAMES[engine_used]}).' if engine_used
+                    else ' 배경음 분리는 못 했어요(원본 소리 없음 또는 모노). 배경 없이 더빙돼요.')
+        elif not background and (doc.get('audio_mix') or {}).get('background_volume'):
+            separate.use(project_id, 0)
+    result['voice']['background'] = bool(kept and '남겼어요' in kept)
     save_result(project_id, result)
     note = ' 모의 엔진이라 소리가 없는 파일이에요. 실제 목소리는 음성 엔진을 고르세요.' if engine.mock else ''
     speed = f' 시간에 맞추려고 {tempo:.2f}배 빠르게 읽었어요.' if tempo > 1 else ''
-    return {'message': f'{len(texts)}줄 나레이션을 대본 시간에 맞춰 넣었어요.{speed}{note} 미리듣기 후 승인·렌더링하세요.',
+    return {'message': f'{len(texts)}줄 나레이션을 대본 시간에 맞춰 넣었어요.{speed}{kept}{note} 미리듣기 후 승인·렌더링하세요.',
             'voice': result['voice']}
 
 
-def start_voice(project_id, engine_name=None, source_volume=25, worker=None):
+def start_voice(project_id, engine_name=None, source_volume=25, worker=None, background=None):
     production.project(project_id)
     with JOBS_LOCK:
         if (JOBS.get(project_id) or {}).get('status') == 'running':
@@ -455,7 +466,7 @@ def start_voice(project_id, engine_name=None, source_volume=25, worker=None):
 
     def run():
         try:
-            result = voice(project_id, engine_name, source_volume)
+            result = voice(project_id, engine_name, source_volume, background)
             set_job(project_id, 'done', result['message'], 'voice')
         except ValueError as exc:
             set_job(project_id, 'error', str(exc), 'voice')
@@ -485,5 +496,6 @@ def automate(project_id, kind=None, engine_name=None, tone=''):
         kind = 'narration' if kind == 'captions' else 'captions'
     apply(project_id, kind, draft[kind], draft['headline'], draft['post_caption'])
     # captions = Korean dub: original voice out, Korean voice + subtitles at the original times.
-    voice(project_id, engine_name, DUB_VOLUME if kind == 'captions' else NARRATION_VOLUME)
+    dub = kind == 'captions'
+    voice(project_id, engine_name, DUB_VOLUME if dub else NARRATION_VOLUME, background=True if dub else None)
     return draft

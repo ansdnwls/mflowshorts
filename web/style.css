@@ -355,3 +355,4 @@
 #output-timeline.wide .timeline-grid{font-size:13px}
 #output-timeline .timeline-ruler,#output-timeline .timeline-lane{cursor:ew-resize;touch-action:none}
 .timeline-live-bar .timeline-zoom{display:flex;align-items:center;gap:6px;margin:0;font-size:12px}.timeline-live-bar .timeline-zoom select{width:auto;padding:6px 8px}#output-timeline.wide h3{display:inline-block;margin-right:8px}#output-timeline.wide .timeline-live-bar{display:inline-flex;margin:0 0 6px}
+.background-panel{flex-wrap:wrap;align-items:center;margin-top:6px}.background-panel #background-status{flex-basis:100%}

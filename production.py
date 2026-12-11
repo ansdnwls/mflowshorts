@@ -1406,8 +1406,16 @@ def render_mix(p, doc, source, duration, plan, output):
     generated=(asset(p['id'],'narration'),duration) if plan else legacy_narration(p,doc,duration) if legacy else None
     audio_mixer.render(output,source,SOURCE_FORMATS,cuts,duration,mix,
                        doc['source'].get('audio',False) and not doc['settings']['mute'],
-                       audio_directory(p),generated,duck_generated_source=bool(plan))
+                       audio_directory(p),generated,duck_generated_source=bool(plan),
+                       background=background_stem(p,mix))
     return output
+
+
+def background_stem(p, mix):
+    """audio/background.wav (voices taken out) when the mix uses it and it matches the source."""
+    if not mix.get('background_volume'):return None
+    import separate
+    return separate.stem_path(p)
 
 
 def check_rendered_narration(p, report, duration, scratch):
@@ -1648,6 +1656,7 @@ def asset(project_id,kind):
     elif kind=='narration':relative=(doc.get('narration') or {}).get('audio_file')
     elif kind in ('output','archive'):relative=doc.get(kind) if p['status']=='completed' else None
     elif re.fullmatch(r'clip:[0-9a-f]{32}',kind):relative=f'audio/{kind[5:]}.audio'
+    elif kind=='background':relative='audio/background.wav'
     else:relative=None
     if not relative:raise ValueError('파일이 아직 준비되지 않았습니다.')
     path=(directory/relative).resolve()

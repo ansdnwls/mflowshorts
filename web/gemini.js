@@ -57,7 +57,27 @@ $('#gemini-result').addEventListener('click',async e=>{
     await refreshProduction();if(id===activeProject&&$('#production-dialog').open)fillProduction(id,true);await loadGemini(id);message(result.message);
   }catch(error){message(error.message);}finally{e.target.disabled=false;}
 });
-$('#gemini-voice-start').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/gemini/voice',{id,engine:$('#gemini-engine').value,source_volume:Number($('#gemini-source-volume').value)});await geminiWaitVoice(id);}catch(e){message(e.message);}};
+$('#gemini-voice-start').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/gemini/voice',{id,engine:$('#gemini-engine').value,source_volume:Number($('#gemini-source-volume').value),background:$('#gemini-keep-background').checked});await geminiWaitVoice(id);loadBackground(id).catch(()=>{});}catch(e){message(e.message);}};
 async function geminiWaitVoice(id){
   for(let i=0;i<240;i++){await loadGemini(id);const job=geminiState.job;if(job?.status!=='running'){if(job?.status==='done'){await refreshProduction();if(id===activeProject&&$('#production-dialog').open)fillProduction(id,true);}message(job?.message||'');return;}await new Promise(r=>setTimeout(r,2500));}
 }
+
+// Background stem: voices out, street/crowd/music kept under the Korean dub (separate.py).
+let bgState=null,bgProject=null,bgTimer=null;
+async function loadBackground(id){
+  bgProject=id;bgState=await request('/api/separate/state?id='+encodeURIComponent(id));
+  if(bgProject!==id)return;
+  const s=bgState,job=s.job,running=job?.status==='running',ready=s.ready;
+  $('#background-run').disabled=running;$('#background-off').disabled=running||!s.background_volume;
+  if(s.background_volume)$('#background-volume').value=s.background_volume;
+  $('#background-status').textContent=running?job.message:job?.status==='error'?job.message:
+    ready?`배경음 준비됨 (${ready.engine==='demucs'?'AI 분리':'간이 분리'})${s.background_volume?` · 원본 대신 배경음 ${s.background_volume}%가 깔려요 (원본 목소리 0%)`:' · 지금은 꺼져 있어요'}`:
+    `배경음 분리 방식: ${s.engine_name}${s.ai?'':' · AI 분리는 scripts\\install_voice_separator.cmd 로 설치해요'}`;
+  clearTimeout(bgTimer);
+  if(running)bgTimer=setTimeout(()=>{if($('#production-dialog').open&&bgProject===id)loadBackground(id).then(()=>{if(bgState.job?.status!=='running')backgroundChanged(id);}).catch(e=>message(e.message));},2500);
+}
+window.loadBackground=loadBackground;
+async function backgroundChanged(id){await refreshProduction();if(id===activeProject&&$('#production-dialog').open)fillProduction(id,true);if(bgState?.job?.message)message(bgState.job.message);}
+$('#background-run').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/separate',{id,volume:Number($('#background-volume').value)||100});await loadBackground(id);}catch(e){message(e.message);}};
+$('#background-off').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/separate/use',{id,volume:0});await loadBackground(id);await refreshProduction();if(id===activeProject)fillProduction(id,true);}catch(e){message(e.message);}};
+$('#background-volume').onchange=async()=>{const id=geminiProject;if(!id||!bgState?.ready||!bgState.background_volume)return;try{await geminiPrepare();await request('/api/separate/use',{id,volume:Number($('#background-volume').value)});await loadBackground(id);await refreshProduction();if(id===activeProject)fillProduction(id,true);}catch(e){message(e.message);}};

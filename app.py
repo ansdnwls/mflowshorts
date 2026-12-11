@@ -26,6 +26,7 @@ import workflow
 import comment_picker
 import cc_library
 import gemini_ai
+import separate
 import os
 import sqlite3
 import threading
@@ -374,6 +375,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/api/scenes/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(scene_analysis.state(query.get('id',[''])[0]))
+        if self.path.startswith('/api/separate/state?'):
+            query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self.send_json(separate.state(query.get('id',[''])[0]))
         if self.path.startswith('/api/gemini/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(gemini_ai.state(query.get('id',[''])[0]))
@@ -538,7 +542,13 @@ class Handler(BaseHTTPRequestHandler):
                                                       data.get('show_original') is True))
             if self.path == '/api/gemini/voice':
                 return self.send_json(gemini_ai.start_voice(str(data.get('id','')),data.get('engine'),
-                                                            data.get('source_volume',25)),202)
+                                                            data.get('source_volume',25),
+                                                            background=data.get('background') if isinstance(data.get('background'),bool) else None),202)
+            if self.path == '/api/separate':
+                return self.send_json(separate.start(str(data.get('id','')),data.get('engine') or None,
+                                                     data.get('volume',100)),202)
+            if self.path == '/api/separate/use':
+                return self.send_json(separate.use(str(data.get('id','')),data.get('volume',0)))
             if self.path == '/api/scenes/start':
                 ident=scene_analysis.start(str(data.get('project_id','')),data.get('action'),data.get('interval',2))
                 return self.send_json({'id':ident},202)

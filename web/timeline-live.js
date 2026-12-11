@@ -23,6 +23,8 @@ setWide(localStorage.getItem('mflow-timeline-wide')!=='0');
 
 // ---- live playback: source video in edit order + narration/music clips at their timeline place
 const players={narration:new Audio(),music:new Audio()};
+// Background stem (voices out) runs in source time, so it follows the source video, not the output clock.
+const backgroundPlayer=new Audio();backgroundPlayer.preload='auto';
 for(const audio of Object.values(players))audio.preload='auto';
 let live=false,frame=0,savedVolume=null,lastPaint=0;
 function mix(){return typeof audioMix!=='undefined'&&audioMix?audioMix:null;}
@@ -33,7 +35,8 @@ function trackSource(key){
 }
 function note(){
   const voice=trackSource('narration');
-  $('#timeline-live-note').textContent=voice?`나레이션 “${voice.clip.name||'음성'}” 포함 · 원본 소리 ${mix().source_volume}%`:'나레이션 트랙이 없으면 원본 소리만 나와요.';
+  const bg=mix()?.background_volume;
+  $('#timeline-live-note').textContent=!voice&&bg?`원본 목소리 없이 배경음 ${bg}%만 나와요.`:voice?`나레이션 “${voice.clip.name||'음성'}” 포함 · 원본 소리 ${mix().source_volume}%${mix().background_volume?` · 배경음 ${mix().background_volume}%`:''}`:'나레이션 트랙이 없으면 원본 소리만 나와요.';
 }
 function sync(){
   if(!live)return;
@@ -48,6 +51,14 @@ function sync(){
     if(audio.paused||Math.abs(audio.currentTime-local)>0.25)audio.currentTime=local;
     if(audio.paused)audio.play().catch(()=>{});
   }
+  const bg=mix()?.background_volume,muted=$('#production-form').elements.mute.checked;
+  if(bg&&!muted&&!video.paused){
+    const url=`/api/production/asset?id=${encodeURIComponent(activeProject)}&kind=background`;
+    if(!backgroundPlayer.src.endsWith(url))backgroundPlayer.src=url;
+    backgroundPlayer.volume=Math.min(1,bg/100);
+    if(backgroundPlayer.paused||Math.abs(backgroundPlayer.currentTime-video.currentTime)>0.25)backgroundPlayer.currentTime=video.currentTime;
+    if(backgroundPlayer.paused)backgroundPlayer.play().catch(()=>{});
+  }else backgroundPlayer.pause();
   const end=typeof mixerDuration==='function'?mixerDuration():0;
   if(!clipItems.length&&end&&time>=end-0.03){stop();return;}
   if(clipItems.length&&!clipPlaying&&video.paused){stop();return;}
@@ -73,6 +84,7 @@ function stop(){
   if(!live&&!savedVolume)return;
   live=false;cancelAnimationFrame(frame);
   for(const audio of Object.values(players))audio.pause();
+  backgroundPlayer.pause();
   if(clipItems.length)stopClipPreview();else video.pause();
   if(savedVolume){video.volume=savedVolume.volume;video.muted=savedVolume.muted;savedVolume=null;}
 }

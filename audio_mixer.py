@@ -64,6 +64,10 @@ def settings(value, directory):
     if not isinstance(value, dict):
         raise ValueError('오디오 믹서 설정을 확인하세요.')
     result = {'source_volume': number(value.get('source_volume', 100), 0, 100)}
+    # Background stem (voices taken out, see separate.py) under a dub; left out when not used.
+    background = number(value.get('background_volume', 0), 0, 100)
+    if background:
+        result['background_volume'] = background
     duck = value.get('duck', {})
     if not isinstance(duck, dict) or type(duck.get('enabled', False)) is not bool:
         raise ValueError('자동 더킹 설정을 확인하세요.')
@@ -125,8 +129,21 @@ def speech_envelope(args, chain, duration, reduction):
     return f"1-{reduction / 100}*min(1,{'+'.join(ramps)})"
 
 
+def cut_branch(label, cuts, name, volume):
+    """Filters that cut a source-time audio input into output order at a volume."""
+    branches = ''.join(f'[{name}{i}]' for i in range(len(cuts)))
+    filters = [f'{label}aresample=48000:async=1:first_pts=0,'
+               f'aformat=channel_layouts=stereo,apad,asplit={len(cuts)}{branches}']
+    for i, (start, end, span) in enumerate(cuts):
+        filters.append(f'[{name}{i}]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,'
+                       f'apad,atrim=duration={span:.6f}[{name}cut{i}]')
+    parts = ''.join(f'[{name}cut{i}]' for i in range(len(cuts)))
+    filters.append(f"{parts}concat=n={len(cuts)}:v=0:a=1,volume={volume / 100}[{name}]")
+    return filters
+
+
 def render(output, source, source_formats, cuts, duration, mix, original, directory, generated=None,
-           *, duck_generated_source=False):
+           *, duck_generated_source=False, background=None):
     """Write the same PCM mix for both the preview and the final picture."""
     inputs = []
     filters = []
@@ -139,15 +156,11 @@ def render(output, source, source_formats, cuts, duration, mix, original, direct
 
     has_original = bool(original and mix['source_volume'])
     if has_original:
-        label = add_input(input_args(source, source_formats))
-        branches = ''.join(f'[orig{i}]' for i in range(len(cuts)))
-        filters.append(f'{label}aresample=48000:async=1:first_pts=0,'
-                       f'aformat=channel_layouts=stereo,apad,asplit={len(cuts)}{branches}')
-        for i, (start, end, span) in enumerate(cuts):
-            filters.append(f'[orig{i}]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,'
-                           f'apad,atrim=duration={span:.6f}[origcut{i}]')
-        parts = ''.join(f'[origcut{i}]' for i in range(len(cuts)))
-        filters.append(f"{parts}concat=n={len(cuts)}:v=0:a=1,volume={mix['source_volume'] / 100}[original]")
+        filters += cut_branch(add_input(input_args(source, source_formats)), cuts, 'original', mix['source_volume'])
+    background_volume = mix.get('background_volume', 0)
+    if background and original and background_volume:
+        filters += cut_branch(add_input(input_args(background, 'wav')), cuts, 'background', background_volume)
+        labels.append('[background]')
 
     duck = mix['duck']
     envelope = '1'
