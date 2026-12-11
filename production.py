@@ -1626,6 +1626,7 @@ def asset(project_id,kind):
     elif kind=='analysis':relative='analysis.json' if doc.get('analysis') else None
     elif kind=='narration':relative=(doc.get('narration') or {}).get('audio_file')
     elif kind in ('output','archive'):relative=doc.get(kind) if p['status']=='completed' else None
+    elif re.fullmatch(r'clip:[0-9a-f]{32}',kind):relative=f'audio/{kind[5:]}.audio'
     else:relative=None
     if not relative:raise ValueError('파일이 아직 준비되지 않았습니다.')
     path=(directory/relative).resolve()

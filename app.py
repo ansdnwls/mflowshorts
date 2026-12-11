@@ -429,6 +429,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.suffix=='.source':
                 with path.open('rb') as source_file:
                     if source_file.read(4)==b'\x1a\x45\xdf\xa3':mime='video/webm'
+            if path.suffix=='.audio':
+                with path.open('rb') as audio_file:head=audio_file.read(12)
+                mime=('audio/wav' if head[:4]==b'RIFF' else 'audio/mpeg' if head[:3]==b'ID3' or head[:2] in (b'\xff\xfb',b'\xff\xf3',b'\xff\xf2')
+                      else 'audio/ogg' if head[:4]==b'OggS' else 'audio/flac' if head[:4]==b'fLaC' else 'audio/webm' if head[:4]==b'\x1a\x45\xdf\xa3' else 'audio/mp4')
             self.send_response(status);self.send_header('Content-Type',mime);self.send_header('Accept-Ranges','bytes');self.send_header('Content-Length',str(end-start+1))
             if status==206:self.send_header('Content-Range',f'bytes {start}-{end}/{size}')
             if query.get('download')==['1'] or path.suffix=='.zip':self.send_header('Content-Disposition','attachment; filename='+{'.zip':'project.zip','.wav':'narration.wav','.json':'analysis.json'}.get(path.suffix,'short.mp4'))
@@ -471,7 +475,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
                  '/ranking':'ranking.html','/ranking.js':'ranking.js',
-                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js'}
+                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js','/timeline-live.js':'timeline-live.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
         body = (ROOT/'web'/name).read_bytes()

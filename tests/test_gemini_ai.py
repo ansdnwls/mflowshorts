@@ -217,6 +217,10 @@ class GeminiTests(unittest.TestCase):
             gemini_ai.voice(self.project, 'gemini', 0)
         doc = production.project(self.project)['document']
         self.assertEqual(doc['audio_mix']['source_volume'], 0)
+        clip_id = doc['audio_mix']['narration']['clip']['id']
+        self.assertEqual(production.asset(self.project, 'clip:' + clip_id).suffix, '.audio')  # live timeline playback
+        with self.assertRaises(ValueError):
+            production.asset(self.project, 'clip:../../x')
         production.approve(self.project)
         production.start_render(self.project)
         self.assertTrue(production.process_next_render())
