@@ -136,6 +136,16 @@ def suggest(project_id, length=DEFAULT_LENGTH, count=3):
         raise ValueError('하이라이트 길이는 숫자로 입력하세요.') from None
     if not MIN_LENGTH <= length <= MAX_LENGTH:
         raise ValueError(f'하이라이트 길이는 {MIN_LENGTH}~{MAX_LENGTH}초입니다.')
+    return ranked(project_id, length, count)
+
+
+def ranked(project_id, length, count=3):
+    """Candidates of any whole-second length (combo pieces are shorter than a whole Short)."""
+    p = production.project(project_id)
+    source = p['document'].get('source')
+    if not source:
+        raise ValueError('원본 영상을 먼저 업로드하세요.')
+    length = max(1, int(length))
     cache = _cache_path(p, length)
     if cache.is_file():
         return json.loads(cache.read_text(encoding='utf-8'))

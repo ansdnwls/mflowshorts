@@ -27,6 +27,7 @@ import comment_picker
 import cc_library
 import gemini_ai
 import separate
+import combo
 import os
 import sqlite3
 import threading
@@ -462,10 +463,10 @@ class Handler(BaseHTTPRequestHandler):
             with path.open('rb') as file: shutil.copyfileobj(file,self.wfile)
             return
         if self.path == '/api/cc/state' or self.path.startswith('/api/cc/state?'):
-            cc_library.sync_render_status()
+            cc_library.sync_render_status();combo.sync()
             key=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key',[''])[0]
             return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),'gemini_ready':gemini_ai.configured(),
-                                   'media_installed':MEDIA_PYTHON.is_file()})
+                                   'media_installed':MEDIA_PYTHON.is_file(),'combos':combo.jobs()})
         if self.path == '/api/state': return self.send_json(state())
         if self.path == '/api/export':
             snapshot = state()
@@ -636,6 +637,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/cc/search':
                 if not os.environ.get('YOUTUBE_API_KEY'): raise ValueError('CC 영상 검색에는 YOUTUBE_API_KEY가 필요해요. 서버를 켜기 전에 set YOUTUBE_API_KEY=키 를 입력하세요.')
                 return self.send_json(cc_library.search(data,youtube,bool(data.get('force'))))
+            if self.path == '/api/cc/combo':
+                return self.send_json(combo.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/cc/start':
                 return self.send_json(cc_library.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/media/jobs': return self.send_json({'job_id':start_media_job(data)},202)
