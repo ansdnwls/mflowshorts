@@ -100,19 +100,19 @@ class GeminiTests(unittest.TestCase):
                                 {'start': 5, 'end': 5.1, 'text': '홀로'}], 10)
         self.assertEqual([(r['start'], r['end']) for r in rows], [(1, 1.5), (1.5, 3), (5, 5.8)])
 
-    def test_automate_prefers_korean_subtitles_when_there_is_speech(self):
+    def test_automate_dubs_speech_and_narrates_silence(self):
         applied = []
         result = {'draft': gemini_ai.draft_from(DRAFT, 4)}
         with patch.object(gemini_ai, 'analyze_now', return_value=result), \
              patch.object(gemini_ai, 'apply', side_effect=lambda *a, **k: applied.append(a[1])), \
              patch.object(gemini_ai, 'voice') as voice:
             gemini_ai.automate(self.project)
-            voice.assert_not_called()
             self.assertEqual(applied, ['captions'])
+            self.assertEqual(voice.call_args.args[2], 0)  # Korean dub: original audio muted
             result['draft']['captions'] = []
             gemini_ai.automate(self.project)
-            voice.assert_called_once()
             self.assertEqual(applied, ['captions', 'narration'])
+            self.assertEqual(voice.call_args.args[2], 25)
 
     def test_response_json_accepts_fenced_text_and_rejects_garbage(self):
         body = json.dumps({'candidates': [{'content': {'parts': [{'text': '```json\n{"a": 1}\n```'}]}}]})
@@ -207,6 +207,26 @@ class GeminiTests(unittest.TestCase):
                                                         '-of', 'json', str(output)]))
             self.assertAlmostEqual(float(probe['format']['duration']), 4.0, delta=0.2)
             self.assertIn('audio', [s['codec_type'] for s in probe['streams']])
+
+    @unittest.skipUnless(FFMPEG and Path(production.FONT).is_file(), 'FFmpeg and the font are required')
+    def test_korean_dub_mutes_original_and_renders_voice(self):
+        self.upload_source()
+        production.update_project({'id': self.project, 'clips': [{'start': 1, 'end': 5}]})
+        gemini_ai.apply(self.project, 'captions', [{'start': 0.5, 'end': 2.0, 'text': '자, 간다!', 'original': 'Here we go!'}])
+        with patch.object(narration, 'configured_engine', return_value=FakeEngine(1.0)):
+            gemini_ai.voice(self.project, 'gemini', 0)
+        doc = production.project(self.project)['document']
+        self.assertEqual(doc['audio_mix']['source_volume'], 0)
+        production.approve(self.project)
+        production.start_render(self.project)
+        self.assertTrue(production.process_next_render())
+        output = production.asset(self.project, 'output')
+        def peak(start, length):
+            raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-ss', str(start), '-t', str(length), '-i', str(output),
+                                           '-ac', '1', '-f', 's16le', '-'])
+            return max(abs(v) for v in struct.unpack(f'<{len(raw)//2}h', raw)) if raw else 0
+        self.assertEqual(peak(2.8, 1.0), 0)  # 440 Hz original is gone outside the Korean line
+        self.assertGreater(peak(0.8, 0.5), 1000)  # Korean voice line is there
 
     @unittest.skipUnless(FFMPEG, 'FFmpeg is required')
     def test_voice_speeds_up_slightly_or_explains_overflow(self):

@@ -120,6 +120,8 @@ def prompt(duration, context, tone):
         'headline: 첫 1초에 눈길을 끄는 한국어 쇼츠 제목, 25자 이내. 낚시성 거짓 금지.',
         'captions: 들리는 모든 대사(그리고 내용 이해에 꼭 필요한 화면 글자)를 빠짐없이 한국 시청자에게 자연스러운 한국어 자막으로 현지화한다. '
         '직역 대신 한국 유튜브 자막처럼 짧고 입에 붙는 말투로, 단위·호칭·관용구·밈은 한국식으로 바꾸되 뜻과 사실은 바꾸지 않는다. '
+        '이 자막은 원본 목소리를 지우고 한국어 음성으로 그대로 읽는 더빙 대본으로도 쓴다. '
+        '그래서 각 항목은 원래 대사가 이어지는 시간(end-start) 안에 초당 약 7음절로 읽을 수 있는 길이로 줄여 쓴다. '
         '한 항목은 화면 두 줄 이내(25자 이내)로, 길면 숨 쉬는 지점에서 나눈다. '
         'start는 그 말이 실제로 들리기 시작하는 순간, end는 말이 끝나는 순간(최소 0.8초 표시)으로 소리에 정확히 맞춘다. '
         '노래 가사·효과음만 있는 구간은 비운다. 대사가 전혀 없으면 빈 배열. original에는 들린 원문을 그대로 적는다. '
@@ -327,8 +329,9 @@ def apply(project_id, kind, rows, headline=None, post_caption=None, show_origina
     result = production.project(project_id)['document'].get('gemini') or {}
     result['applied'] = {'kind': kind, 'at': production.now(), 'lines': len(cues)}
     save_result(project_id, result)
-    follow = ('다음은 "자막대로 음성 만들기"예요.' if kind == 'narration'
-              else '원본 소리는 그대로 두고 미리보기로 자막 시간을 확인한 뒤 승인·렌더링하세요.')
+    follow = ('다음은 ③ 자막대로 한국어 음성 만들기예요.' if kind == 'narration'
+              else '다음은 ③ 자막대로 한국어 음성 만들기예요. 원본 소리 0이면 원본 목소리를 빼고 한국어로 더빙해요. '
+                   '자막만 넣으려면 ③을 누르지 말고 승인·렌더링하세요.')
     return {'cues': len(cues), 'message': f'{len(cues)}줄을 자막 타임라인에 넣었어요. {follow}'}
 
 
@@ -383,7 +386,11 @@ def synthesize_lines(texts, starts, duration, engine, scratch):
         tempo = round(min(MAX_TEMPO, max(needed, tempo + 0.05)), 3)
 
 
-def voice(project_id, engine_name=None, source_volume=25):
+DUB_VOLUME = 0
+NARRATION_VOLUME = 25
+
+
+def voice(project_id, engine_name=None, source_volume=NARRATION_VOLUME):
     """Read every caption line aloud at its own time and put the result on the narration track."""
     p = production.project(project_id)
     if p['status'] == 'rendering':
@@ -465,8 +472,9 @@ def start_voice(project_id, engine_name=None, source_volume=25, worker=None):
 def automate(project_id, kind=None, engine_name=None, tone=''):
     """analyze -> apply (with title and description) -> voice when narrating; used by the CC auto Short.
 
-    kind 'auto' (default, MFLOW_AUTO_KIND): Korean subtitles of the original speech when the clip
-    has speech, otherwise a Korean narration read aloud. 'captions' / 'narration' force one.
+    kind 'auto' (default, MFLOW_AUTO_KIND): a Korean dub (original audio muted, Korean voice and
+    subtitles at the original speech times) when the clip has speech, otherwise a Korean narration
+    over the original sound at 25 %. 'captions' / 'narration' force one.
     """
     kind = kind or os.environ.get('MFLOW_AUTO_KIND', 'auto').strip().lower()
     result = analyze_now(project_id, tone)
@@ -476,6 +484,6 @@ def automate(project_id, kind=None, engine_name=None, tone=''):
     if not draft[kind]:
         kind = 'narration' if kind == 'captions' else 'captions'
     apply(project_id, kind, draft[kind], draft['headline'], draft['post_caption'])
-    if kind == 'narration':
-        voice(project_id, engine_name)
+    # captions = Korean dub: original voice out, Korean voice + subtitles at the original times.
+    voice(project_id, engine_name, DUB_VOLUME if kind == 'captions' else NARRATION_VOLUME)
     return draft
