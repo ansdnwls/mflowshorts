@@ -10,6 +10,8 @@ import uuid
 import shutil
 import mimetypes
 import production
+import ranking_shorts
+import tempfile
 import subtitle_translation
 import caption_drafts
 import highlights
@@ -23,6 +25,7 @@ import project_import
 import workflow
 import comment_picker
 import cc_library
+import gemini_ai
 import os
 import sqlite3
 import threading
@@ -76,7 +79,7 @@ def init():
           CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT);
           CREATE TABLE IF NOT EXISTS runs (at TEXT, status TEXT, message TEXT);
         ''')
-        defaults = {'queries': 'funny animals, amazing skills, 搞笑动物, 生活小技巧, 奇闻趣事', 'days': '14', 'min_views': '10000', 'hour_kst': '9', 'schedule': 'false'}
+        defaults = {'queries': '', 'days': '14', 'min_views': '10000', 'hour_kst': '9', 'schedule': 'false'}
         con.executemany('INSERT OR IGNORE INTO settings VALUES (?,?)', defaults.items())
         con.execute("INSERT OR IGNORE INTO settings VALUES ('region','ALL')")
         columns = {row[1] for row in con.execute('PRAGMA table_info(videos)')}
@@ -133,9 +136,10 @@ def scan():
         config = settings()
         since = (dt.datetime.now(UTC)-dt.timedelta(days=int(config['days']))).isoformat().replace('+00:00', 'Z')
         ids = set()
-        for query in config['queries'].split(',')[:5]:
-            if not query.strip(): continue
-            params = {'part':'snippet','q':query.strip(),'type':'video','order':'viewCount','publishedAfter':since,'maxResults':25,'videoDuration':'short'}
+        queries = [query.strip() for query in config['queries'].split(',') if query.strip()][:5]
+        for query in queries or ['']:
+            params = {'part':'snippet','type':'video','order':'viewCount','publishedAfter':since,'maxResults':25,'videoDuration':'short'}
+            if query: params['q'] = query
             if config.get('region','ALL') != 'ALL': params['regionCode'] = config['region']
             result = youtube('search', params)
             ids.update(item['id']['videoId'] for item in result.get('items', []))
@@ -370,6 +374,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/api/scenes/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(scene_analysis.state(query.get('id',[''])[0]))
+        if self.path.startswith('/api/gemini/state?'):
+            query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self.send_json(gemini_ai.state(query.get('id',[''])[0]))
         if self.path.startswith('/api/scenes/frame?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             try:path=scene_analysis.frame(query.get('id',[''])[0],int(query.get('index',['-1'])[0]))
@@ -449,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/cc/state' or self.path.startswith('/api/cc/state?'):
             cc_library.sync_render_status()
             key=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key',[''])[0]
-            return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),
+            return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),'gemini_ready':gemini_ai.configured(),
                                    'media_installed':MEDIA_PYTHON.is_file()})
         if self.path == '/api/state': return self.send_json(state())
         if self.path == '/api/export':
@@ -463,7 +470,8 @@ class Handler(BaseHTTPRequestHandler):
             body = ('\ufeff'+output.getvalue()).encode('utf-8')
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
-                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js'}
+                 '/ranking':'ranking.html','/ranking.js':'ranking.js',
+                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
         body = (ROOT/'web'/name).read_bytes()
@@ -475,6 +483,18 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get('Host'): return self.send_json({'error':'허용되지 않은 요청입니다.'},403)
         try:
             length = int(self.headers.get('Content-Length','0'))
+            if self.path == '/api/ranking/render':
+                if not 0 < length <= 5 * ranking_shorts.MAX_FILE + 8192:
+                    raise ValueError('영상은 최대 5개, 파일당 200MB까지 올릴 수 있습니다.')
+                with tempfile.TemporaryDirectory() as directory:
+                    output = ranking_shorts.render(self.rfile, length, Path(directory))
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'video/mp4')
+                    self.send_header('Content-Length', str(output.stat().st_size))
+                    self.end_headers()
+                    with output.open('rb') as video:
+                        shutil.copyfileobj(video, self.wfile)
+                return
             if self.path.startswith('/api/production/upload?'):
                 query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 info=production.upload(query.get('id',[''])[0],self.rfile,length)
@@ -492,7 +512,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'error':'참고 영상 업로드 시간이 초과됐습니다.'},408)
             large_requests = ('/api/production/analysis','/api/production/recovery',
                               '/api/production/update','/api/production/caption-drafts','/api/scenes/review',
-                              '/api/materials/save')
+                              '/api/materials/save','/api/gemini/apply')
             limit = 1024 * 1024 if self.path in large_requests else 16384
             if length < 0 or length > limit: raise ValueError('요청이 너무 큽니다.')
             data = json.loads(self.rfile.read(length) or b'{}')
@@ -506,6 +526,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/materials/outcomes':
                 material_library.outcome(data)
                 return self.send_json({'message':'재가공 버전의 성과를 기록했습니다.'})
+            if self.path == '/api/gemini/analyze':
+                return self.send_json(gemini_ai.start(str(data.get('id','')),data.get('tone','')),202)
+            if self.path == '/api/gemini/apply':
+                return self.send_json(gemini_ai.apply(str(data.get('id','')),data.get('kind'),data.get('lines'),
+                                                      data.get('headline'),data.get('post_caption'),
+                                                      data.get('show_original') is True))
+            if self.path == '/api/gemini/voice':
+                return self.send_json(gemini_ai.start_voice(str(data.get('id','')),data.get('engine'),
+                                                            data.get('source_volume',25)),202)
             if self.path == '/api/scenes/start':
                 ident=scene_analysis.start(str(data.get('project_id','')),data.get('action'),data.get('interval',2))
                 return self.send_json({'id':ident},202)
@@ -626,11 +655,13 @@ class Handler(BaseHTTPRequestHandler):
                     con.execute('INSERT OR REPLACE INTO research VALUES (?,?,?,?,?,?)',(video_id,saved,source_url,attribution,notes,status))
                 return self.send_json({'message':'추적 메모를 저장했습니다.'})
             if self.path == '/api/settings':
-                if any(k not in data for k in ('queries','days','min_views','hour_kst','schedule')): raise ValueError('검색어·기간·최소 조회수·수집 시각·자동 수집 값을 모두 입력하세요.')
-                config = {k:str(data[k]).strip() for k in ('queries','days','min_views','hour_kst','schedule')}
+                required = ('days','min_views','hour_kst','schedule')
+                if any(k not in data for k in required): raise ValueError('기간·최소 조회수·수집 시각·자동 수집 값을 모두 입력하세요.')
+                config = {k:str(data[k]).strip() for k in required}
+                config['queries'] = str(data.get('queries','')).strip()
                 config['region'] = str(data.get('region','ALL'))
                 if config['region'] not in ('ALL','KR','US','TW','JP'): raise ValueError('지원하지 않는 검색 지역입니다.')
-                if not config['queries'].strip() or len(config['queries'])>500: raise ValueError('검색어를 입력하세요. 최대 500자입니다.')
+                if len(config['queries'])>500: raise ValueError('검색어는 최대 500자입니다.')
                 if not all(re.fullmatch(r'[0-9]{1,13}',config[k]) for k in ('days','min_views','hour_kst')): raise ValueError('기간·최소 조회수·수집 시각은 숫자로 입력하세요.')
                 if not 1 <= int(config['days']) <= 14 or not 0 <= int(config['min_views']) <= 10**12 or not 0 <= int(config['hour_kst']) <= 23 or config['schedule'] not in ('true','false'): raise ValueError('필터 설정을 확인하세요.')
                 with connect() as con: con.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',config.items())

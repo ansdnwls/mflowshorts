@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>랭킹 쇼츠 만들기</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+main { max-width: 840px; margin: 2rem auto; padding: 0 1rem; }
+#ranking-clips { padding: 0; list-style: none; }
+#ranking-clips li { border: 1px solid #8792a650; border-radius: 12px; padding: 1rem; margin: .75rem 0; }
+.ranking-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .75rem; }
+.ranking-row strong { overflow-wrap: anywhere; }
+video { display: block; max-width: 100%; max-height: 420px; margin: .75rem 0; }
+video[hidden] { display: none; }
+.ranking-times input { width: 7rem; }
+</style>
+<script src="/ranking.js" defer></script>
+</head>
+<body>
+<main>
+<a href="/">← 프로젝트 관리로 돌아가기</a>
+<h1>랭킹 쇼츠 만들기</h1>
+<form id="ranking-form">
+<fieldset id="ranking-fields">
+<label>상단 랭킹 타이틀<input id="ranking-title" maxlength="24" required></label>
+<label>영상 올리기<input id="ranking-files" type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" multiple></label>
+<p class="hint">최대 5개 · 파일당 200MB · 편집 구간 합계 최대 60초</p>
+<ol id="ranking-clips"></ol>
+<button class="primary" id="ranking-submit" disabled>MP4 만들기</button>
+</fieldset>
+</form>
+<p id="ranking-status" role="status" aria-live="polite"></p>
+<video id="ranking-preview" controls playsinline hidden></video>
+<a id="ranking-download" download="ranking-shorts.mp4" hidden>완성 MP4 다운로드</a>
+</main>
+</body>
+</html>

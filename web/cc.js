@@ -18,7 +18,7 @@ function renderCC(){
 }
 async function refreshCC(){
  if(!productionState&&window.refreshProduction)await window.refreshProduction().catch(()=>{});
- ccState=await request('/api/cc/state'+(ccKey?'?key='+encodeURIComponent(ccKey):''));renderCC();
+ ccState=await request('/api/cc/state'+(ccKey?'?key='+encodeURIComponent(ccKey):''));const ai=$('#cc-ai');ai.disabled=!ccState.gemini_ready;if(!ccState.gemini_ready){ai.checked=false;ai.parentElement.title='GEMINI_API_KEY를 설정하면 쓸 수 있어요';}else if(!ai.dataset.touched){ai.checked=true;}renderCC();
 }
 window.refreshCC=refreshCC;
 function ccStatus(text){const box=$('#cc-status');box.hidden=!text;box.textContent=text||'';}
@@ -36,9 +36,11 @@ $('#cc-rows').addEventListener('click',async e=>{const start=e.target.closest('[
   if(!start)return;
   const channel=$('#cc-channel').value;if(!channel){message('채널 설정에서 제작 채널을 먼저 등록하세요.');return switchView('channels');}
   start.disabled=true;const mode=start.dataset.mode;
-  const result=await request('/api/cc/start',{video_id:start.dataset.ccStart,channel_id:channel,mode});
+  const result=await request('/api/cc/start',{video_id:start.dataset.ccStart,channel_id:channel,mode,ai:mode==='auto'&&$('#cc-ai').checked});
   if(mode==='editor')return await ccOpenEditor(result.project_id);
   message('쇼츠 자동 생성을 시작했어요. 진행 상황은 이 표에 나와요.');await refreshCC();
  }catch(error){message(error.message);if(start)start.disabled=false;}});
 setInterval(()=>{if(!$('#cc-view').hidden&&ccState?.jobs?.some(j=>j.status==='running'))refreshCC().catch(()=>{});},3000);
 $('#cc-rows').addEventListener('error',e=>{if(e.target.tagName==='IMG')e.target.remove();},true);
+
+$('#cc-ai').addEventListener('change',e=>{e.target.dataset.touched='1';});
