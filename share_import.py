@@ -3,7 +3,9 @@ import re
 from urllib import error, parse, request
 
 
-LABELS = {'Bilibili':'빌리빌리','Douyin':'도우인','Xiaohongshu':'샤오홍슈','Kuaishou':'콰이쇼우'}
+LABELS = {'Bilibili':'빌리빌리','Douyin':'도우인','Xiaohongshu':'샤오홍슈','Kuaishou':'콰이쇼우','YouTube':'유튜브'}
+YOUTUBE_HOSTS = {'www.youtube.com','youtube.com','m.youtube.com'}
+YOUTUBE_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 SHORT = {'b23.tv':'Bilibili','v.douyin.com':'Douyin','xhslink.com':'Xiaohongshu',
          'www.xhslink.com':'Xiaohongshu','v.kuaishou.com':'Kuaishou'}
 HOSTS = {
@@ -40,6 +42,9 @@ def classify(url):
         raise ValueError('지원하는 플랫폼의 영상 공유 링크를 입력하세요.') from None
     host=parsed.hostname
     path=parsed.path.rstrip('/')
+    youtube=youtube_id(host,path,parsed.query)
+    if youtube:
+        return 'YouTube', youtube_url(youtube), False
     if host in SHORT and re.fullmatch(r'/(?:[amo]/)?[A-Za-z0-9_-]{3,100}',path):
         suffix='/' if host!='b23.tv' and parsed.path.endswith('/') else ''
         return SHORT[host], f'https://{host}{path}{suffix}', True
@@ -68,7 +73,24 @@ def classify(url):
                 {'Bilibili':'www.bilibili.com','Douyin':'www.douyin.com','Xiaohongshu':'www.xiaohongshu.com',
                  'Kuaishou':'www.kuaishou.com'}[platform])
         return platform,parse.urlunsplit(('https',domain,path,parse.urlencode(kept),'')),False
-    raise ValueError('샤오홍슈·도우인·콰이쇼우·빌리빌리의 개별 영상 공유 링크를 입력하세요.')
+    raise ValueError('샤오홍슈·도우인·콰이쇼우·빌리빌리·유튜브의 개별 영상 공유 링크를 입력하세요.')
+
+
+def youtube_url(video_id):
+    return 'https://www.youtube.com/watch?v='+video_id
+
+
+def youtube_id(host,path,query):
+    """The 11-character id of a single YouTube video link (watch, shorts, youtu.be), else None."""
+    if host=='youtu.be':
+        candidate=path[1:]
+    elif host in YOUTUBE_HOSTS and path=='/watch':
+        candidate=dict(parse.parse_qsl(query)).get('v','')
+    elif host in YOUTUBE_HOSTS and path.startswith('/shorts/'):
+        candidate=path[len('/shorts/'):]
+    else:
+        return None
+    return candidate if YOUTUBE_ID.fullmatch(candidate) else None
 
 
 def from_share(text):
