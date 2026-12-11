@@ -112,7 +112,7 @@ class GeminiTests(unittest.TestCase):
             result['draft']['captions'] = []
             gemini_ai.automate(self.project)
             self.assertEqual(applied, ['captions', 'narration'])
-            self.assertEqual(voice.call_args.args[2], 25)
+            self.assertEqual(voice.call_args.args[2], 0)  # JIN: no original sound by default
 
     def test_karaoke_fills_words_over_the_spoken_part(self):
         text = production.karaoke_text(production.cue_lines('자, 간다! 저걸 넣네'), 1.0, 3.25, '#ffffff')

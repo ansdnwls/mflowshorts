@@ -28,6 +28,7 @@ import cc_library
 import gemini_ai
 import separate
 import combo
+import music_library
 import os
 import sqlite3
 import threading
@@ -376,6 +377,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/api/scenes/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(scene_analysis.state(query.get('id',[''])[0]))
+        if self.path == '/api/music/library':
+            return self.send_json(music_library.state())
         if self.path.startswith('/api/separate/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(separate.state(query.get('id',[''])[0]))
@@ -548,6 +551,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/separate':
                 return self.send_json(separate.start(str(data.get('id','')),data.get('engine') or None,
                                                      data.get('volume',100)),202)
+            if self.path == '/api/music/use':
+                return self.send_json(music_library.use(str(data.get('id','')),data.get('track'),data.get('volume',music_library.VOLUME)))
+            if self.path == '/api/music/remove':
+                return self.send_json(music_library.remove(str(data.get('id',''))))
             if self.path == '/api/separate/use':
                 return self.send_json(separate.use(str(data.get('id','')),data.get('volume',0)))
             if self.path == '/api/scenes/start':

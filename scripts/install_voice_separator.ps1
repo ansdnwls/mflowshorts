@@ -1,4 +1,9 @@
-﻿# mflowshorts AI 음성 분리 설치 (더빙할 때 목소리만 빼고 배경음은 남기기)
+﻿# mflowshorts AI 음성 분리 설치 (더빙할 때 원본의 목소리·음악을 빼고 효과음만 남기기)
+#
+# 두 가지를 설치합니다.
+#   1) Demucs (Meta, MIT): 목소리만 빼기
+#   2) BandIt+ 효과음 분리 (Music-Source-Separation-Training, MIT; 모델 K. Watcharasupat):
+#      소리를 대사/음악/효과음으로 나눠 효과음만 남깁니다. 기본으로 쓰는 방식입니다. 모델 약 150MB.
 #
 # 실행 (프로젝트 폴더에서):
 #   scripts\install_voice_separator.cmd             NVIDIA 그래픽카드용 PyTorch + Demucs 를 따로 된 가상환경에 설치
@@ -23,6 +28,11 @@ function Test-Ascii([string]$Path) { return ($Path -notmatch '[^\x20-\x7E]') }
 if ($env:LOCALAPPDATA -and (Test-Ascii $env:LOCALAPPDATA)) { $Target = Join-Path $env:LOCALAPPDATA 'mflowshorts\demucs' }
 else { $Target = Join-Path $env:SystemDrive 'mflowshorts-demucs' }
 $VenvPython = Join-Path $Target 'venv\Scripts\python.exe'
+$SfxPointer = Join-Path $ProjectRoot 'data\sfx-path.json'
+$MsstCommit = '3e6b5011d1a1cd827bd755e87604b11e1d659d5c'
+$MsstZip = "https://codeload.github.com/ZFTurbo/Music-Source-Separation-Training/zip/$MsstCommit"
+$ModelUrl = 'https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v.1.0.3/model_bandit_plus_dnr_sdr_11.47.chpt'
+$ConfigUrl = "https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/$MsstCommit/configs/config_dnr_bandit_bsrnn_multi_mus64.yaml"
 
 function Write-Step([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
 function Write-Ok([string]$Text) { Write-Host "[OK] $Text" -ForegroundColor Green }
@@ -53,15 +63,61 @@ function Test-Install {
     return $true
 }
 
+function Get-TorchIndex {
+    $version = @(& $VenvPython -c "import torch; print(torch.__version__)" 2>$null) | Select-Object -First 1
+    if ("$version" -match '\+(cu\d+|cpu)') { return "https://download.pytorch.org/whl/$($Matches[1])" }
+    return 'https://download.pytorch.org/whl/cpu'
+}
+
+function Test-Effects {
+    if (-not (Test-Path -LiteralPath $SfxPointer)) { return $false }
+    & $VenvPython -c "import torch, torchaudio, librosa, spafe, soundfile, yaml" 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    Write-Ok '효과음 분리 준비됨 (대사/음악/효과음 → 효과음만 남김)'
+    return $true
+}
+
+function Install-Effects {
+    Write-Step '효과음 분리 (BandIt+) 설치'
+    $index = Get-TorchIndex
+    & $VenvPython -m pip install torchaudio --index-url $index
+    if ($LASTEXITCODE -ne 0) { Stop-WithError "torchaudio 설치 실패 ($index). 다시 실행하세요." }
+    & $VenvPython -m pip install librosa 'spafe==0.3.2' soundfile pyyaml
+    if ($LASTEXITCODE -ne 0) { Stop-WithError '효과음 분리 패키지 설치 실패. 위 오류를 Claude에게 보내 주세요.' }
+    $msstRoot = Join-Path $Target 'msst'
+    $msst = Join-Path $msstRoot "Music-Source-Separation-Training-$MsstCommit"
+    if (-not (Test-Path -LiteralPath (Join-Path $msst 'models\bandit'))) {
+        $zip = Join-Path $Target 'msst.zip'
+        & curl.exe -L --fail --retry 5 -o $zip $MsstZip
+        if ($LASTEXITCODE -ne 0) { Stop-WithError '모델 코드 내려받기 실패. 다시 실행하세요.' }
+        New-Item -ItemType Directory -Force -Path $msstRoot | Out-Null
+        Expand-Archive -LiteralPath $zip -DestinationPath $msstRoot -Force
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+    }
+    $model = Join-Path $Target 'model_bandit_plus_dnr_sdr_11.47.chpt'
+    $config = Join-Path $Target 'config_dnr_bandit_bsrnn_multi_mus64.yaml'
+    & curl.exe -L --fail --retry 5 -C - -o $model $ModelUrl
+    if ($LASTEXITCODE -ne 0) { Stop-WithError '효과음 모델 내려받기 실패. 다시 실행하면 이어 받습니다.' }
+    & curl.exe -L --fail --retry 5 -o $config $ConfigUrl
+    if ($LASTEXITCODE -ne 0) { Stop-WithError '모델 설정 내려받기 실패. 다시 실행하세요.' }
+    $json = [ordered]@{ python = $VenvPython; msst = $msst; checkpoint = $model; config = $config } | ConvertTo-Json
+    New-Item -ItemType Directory -Force -Path (Split-Path $SfxPointer) | Out-Null
+    [IO.File]::WriteAllText($SfxPointer, $json, (New-Object Text.UTF8Encoding $false))
+    if (-not (Test-Effects)) { Stop-WithError '효과음 분리를 불러오지 못했습니다. 위 오류를 Claude에게 보내 주세요.' }
+}
+
 Write-Host "mflowshorts AI 음성 분리 설치: $ProjectRoot"
 Write-Host "설치 위치: $Target"
 
 if (Test-Install) {
-    if (-not $CheckOnly) {
-        New-Item -ItemType Directory -Force -Path (Split-Path $Pointer) | Out-Null
-        [IO.File]::WriteAllText($Pointer, $VenvPython, (New-Object Text.UTF8Encoding $false))
+    if ($CheckOnly) {
+        if (-not (Test-Effects)) { Write-Warn '효과음 분리는 아직 설치되지 않았습니다. 옵션 없이 다시 실행하세요.' }
+        exit 0
     }
-    Write-Host ''; Write-Host '앱을 다시 켜면 편집기의 "목소리 빼고 배경음만 남기기"가 AI 분리로 동작합니다.'
+    New-Item -ItemType Directory -Force -Path (Split-Path $Pointer) | Out-Null
+    [IO.File]::WriteAllText($Pointer, $VenvPython, (New-Object Text.UTF8Encoding $false))
+    if (-not (Test-Effects)) { Install-Effects }
+    Write-Host ''; Write-Host '앱을 다시 켜면 더빙할 때 원본의 효과음만 남습니다.' -ForegroundColor Green
     exit 0
 }
 if ($CheckOnly) { Write-Warn '아직 설치되지 않았습니다. scripts\install_voice_separator.cmd 를 옵션 없이 실행하세요.'; exit 0 }
@@ -106,6 +162,7 @@ if ($LASTEXITCODE -ne 0) { Stop-WithError 'Demucs 설치 실패. 위 오류를 C
 if (-not (Test-Install)) { Stop-WithError 'Demucs 를 불러오지 못했습니다. 위 오류를 Claude에게 보내 주세요.' }
 New-Item -ItemType Directory -Force -Path (Split-Path $Pointer) | Out-Null
 [IO.File]::WriteAllText($Pointer, $VenvPython, (New-Object Text.UTF8Encoding $false))
+Install-Effects
 Write-Host ''
-Write-Host '설치 끝. 앱을 다시 켜면 "목소리 빼고 배경음만 남기기"가 AI 분리로 동작합니다.' -ForegroundColor Green
+Write-Host '설치 끝. 앱을 다시 켜면 더빙할 때 원본의 효과음만 남습니다.' -ForegroundColor Green
 exit 0

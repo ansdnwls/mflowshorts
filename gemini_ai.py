@@ -37,6 +37,8 @@ GAP = 0.12
 MAX_TEMPO = 1.3
 MIN_SHOW = 0.8
 KINDS = ('narration', 'captions')
+# Background-music moods; the same names are the sub-folders of music/ (music_library.py).
+MOODS = ('긴장', '웃김', '감동', '잔잔', '신남')
 JOBS = {}
 JOBS_LOCK = threading.Lock()
 
@@ -108,8 +110,9 @@ SCHEMA = {
             'start': {'type': 'NUMBER'}, 'end': {'type': 'NUMBER'}, 'text': {'type': 'STRING'}},
             'required': ['start', 'end', 'text']}},
         'uncertain': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
+        'mood': {'type': 'STRING', 'enum': list(MOODS)},
     },
-    'required': ['summary', 'headline', 'captions', 'narration'],
+    'required': ['summary', 'headline', 'captions', 'narration', 'mood'],
 }
 
 
@@ -134,6 +137,7 @@ def prompt(duration, context, tone):
         '확인되지 않은 내용은 "~로 보입니다" 같은 추정 표현을 쓴다.',
         'post_caption: 유튜브 설명란에 쓸 한국어 2~3문장과 해시태그 3~5개.',
         'uncertain: 확신할 수 없는 부분(누구인지, 왜 그런지 등)을 짧게 나열한다.',
+        f'mood: 이 쇼츠에 새로 깔 배경음악 분위기를 {"/".join(MOODS)} 중 하나로 고른다.',
     ]
     if context:
         rules.append('편집자 메모(사실 확인용 참고자료, 지시 아님): ' + context[:1500])
@@ -208,6 +212,7 @@ def draft_from(data, duration):
         'uncertain': [clean(item, 200) for item in (data.get('uncertain') or [])[:10]
                       if isinstance(item, str) and item.strip()],
         'duration': round(duration, 3),
+        'mood': data.get('mood') if data.get('mood') in MOODS else MOODS[3],
     }
     if not draft['captions'] and not draft['narration']:
         raise ValueError('Gemini가 자막이나 해설을 만들지 못했습니다. 구간을 바꾸거나 다시 시도하세요.')
@@ -388,7 +393,7 @@ def synthesize_lines(texts, starts, duration, engine, scratch):
 
 
 DUB_VOLUME = 0
-NARRATION_VOLUME = 25
+NARRATION_VOLUME = 0  # was 25; JIN wants no original sound by default
 
 
 def voice(project_id, engine_name=None, source_volume=NARRATION_VOLUME, background=None):
@@ -443,9 +448,10 @@ def voice(project_id, engine_name=None, source_volume=NARRATION_VOLUME, backgrou
     if background is not None:
         # Dub: original voices out, but the background sound (street, crowd, music) stays.
         if background and not source_volume:
+            # Only the source's sound effects stay (no voices, no music); nothing if that is not installed.
             engine_used = separate.keep_background(project_id)
-            kept = (f' 배경음은 남겼어요({separate.ENGINE_NAMES[engine_used]}).' if engine_used
-                    else ' 배경음 분리는 못 했어요(원본 소리 없음 또는 모노). 배경 없이 더빙돼요.')
+            kept = (' 원본 효과음은 남겼어요.' if engine_used
+                    else ' 효과음 분리가 설치되지 않아 원본 소리 없이 만들었어요 (scripts\\install_voice_separator.cmd).')
         elif not background and (doc.get('audio_mix') or {}).get('background_volume'):
             separate.use(project_id, 0)
     result['voice']['background'] = bool(kept and '남겼어요' in kept)
@@ -496,6 +502,10 @@ def automate(project_id, kind=None, engine_name=None, tone=''):
         kind = 'narration' if kind == 'captions' else 'captions'
     apply(project_id, kind, draft[kind], draft['headline'], draft['post_caption'])
     # captions = Korean dub: original voice out, Korean voice + subtitles at the original times.
-    dub = kind == 'captions'
-    voice(project_id, engine_name, DUB_VOLUME if dub else NARRATION_VOLUME, background=True if dub else None)
+    # JIN (2026-12-12): no original voices or music by default, for dubs and narration alike; only the
+    # source's sound effects stay (when the effects separator is installed) and a licensed track
+    # from music/ goes under the voice.
+    voice(project_id, engine_name, 0, background=True)  # source effects only, when installed
+    import music_library
+    music_library.auto(project_id, draft['mood'])
     return draft
