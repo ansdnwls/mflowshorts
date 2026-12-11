@@ -33,14 +33,32 @@ class DiscoveryTests(unittest.TestCase):
         with app.connect() as con: row=con.execute('SELECT * FROM videos').fetchone()
         self.assertIsNone(app.metrics(row)['engagement'])
     def test_scan_deduplicates_results_and_records_success(self):
+        with app.connect() as con:
+            con.execute("UPDATE settings SET value='cats,dogs' WHERE key='queries'")
         def api(endpoint,params):
             if endpoint=='search': return {'items':[{'id':{'videoId':'one'}}]}
             return {'items':[{'id':'one','snippet':{'title':'动物','channelTitle':'creator','publishedAt':dt.datetime.now(app.UTC).isoformat()},'statistics':{'viewCount':'25000','likeCount':'500','commentCount':'50'}}]}
-        with patch.dict('os.environ',{'YOUTUBE_API_KEY':'test-only'}),patch.object(app,'youtube',side_effect=api): app.scan()
+        with patch.dict('os.environ',{'YOUTUBE_API_KEY':'test-only'}),patch.object(app,'youtube',side_effect=api) as youtube:
+            app.scan()
+        self.assertEqual([call.args[1]['q'] for call in youtube.call_args_list[:2]], ['cats', 'dogs'])
         result=app.state()
         self.assertEqual(len(result['videos']),1)
         self.assertEqual(result['runs'][0]['status'],'success')
         self.assertIsNone(result['videos'][0]['growth_per_hour'])
+    def test_blank_keywords_discover_by_region_period_and_views(self):
+        with app.connect() as con:
+            con.execute("UPDATE settings SET value=' , , ' WHERE key='queries'")
+            con.execute("UPDATE settings SET value='KR' WHERE key='region'")
+            con.execute("UPDATE settings SET value='3' WHERE key='days'")
+        with patch.dict('os.environ', {'YOUTUBE_API_KEY': 'test-only'}), patch.object(app, 'youtube', return_value={'items': []}) as youtube:
+            app.scan()
+        youtube.assert_called_once()
+        endpoint, params = youtube.call_args.args
+        self.assertEqual(endpoint, 'search')
+        self.assertNotIn('q', params)
+        self.assertEqual((params['regionCode'], params['order'], params['videoDuration']), ('KR', 'viewCount', 'short'))
+        cutoff = dt.datetime.fromisoformat(params['publishedAfter'])
+        self.assertAlmostEqual((dt.datetime.now(app.UTC) - cutoff).total_seconds(), 3 * 86400, delta=10)
     def test_missing_key_is_actionable_and_logged(self):
         with patch.dict('os.environ',{},clear=True):
             with self.assertRaisesRegex(ValueError,'YOUTUBE_API_KEY'):app.scan()
@@ -104,6 +122,13 @@ class ServerTests(unittest.TestCase):
         with patch.object(app,'state',side_effect=RuntimeError('boom')),patch('traceback.print_exc'):
             status,data=self.request('GET','/api/state')
         self.assertEqual(status,500);self.assertIn('error',json.loads(data))
+    def test_settings_accept_blank_or_omitted_keywords(self):
+        settings = {'days': '3', 'min_views': '100', 'hour_kst': '9', 'schedule': 'false'}
+        for payload in ({**settings, 'queries': '  '}, settings):
+            status, _ = self.request('POST', '/api/settings', payload)
+            self.assertEqual(status, 200)
+            self.assertEqual(app.settings()['queries'], '')
+
     def test_settings_missing_or_non_numeric_fields_get_clear_message(self):
         status,data=self.request('POST','/api/settings',{'queries':'cats'})
         self.assertEqual(status,400);self.assertIn('모두 입력',json.loads(data)['error'])

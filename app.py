@@ -10,6 +10,8 @@ import uuid
 import shutil
 import mimetypes
 import production
+import ranking_shorts
+import tempfile
 import subtitle_translation
 import caption_drafts
 import highlights
@@ -77,7 +79,7 @@ def init():
           CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT);
           CREATE TABLE IF NOT EXISTS runs (at TEXT, status TEXT, message TEXT);
         ''')
-        defaults = {'queries': 'funny animals, amazing skills, 搞笑动物, 生活小技巧, 奇闻趣事', 'days': '14', 'min_views': '10000', 'hour_kst': '9', 'schedule': 'false'}
+        defaults = {'queries': '', 'days': '14', 'min_views': '10000', 'hour_kst': '9', 'schedule': 'false'}
         con.executemany('INSERT OR IGNORE INTO settings VALUES (?,?)', defaults.items())
         con.execute("INSERT OR IGNORE INTO settings VALUES ('region','ALL')")
         columns = {row[1] for row in con.execute('PRAGMA table_info(videos)')}
@@ -134,9 +136,10 @@ def scan():
         config = settings()
         since = (dt.datetime.now(UTC)-dt.timedelta(days=int(config['days']))).isoformat().replace('+00:00', 'Z')
         ids = set()
-        for query in config['queries'].split(',')[:5]:
-            if not query.strip(): continue
-            params = {'part':'snippet','q':query.strip(),'type':'video','order':'viewCount','publishedAfter':since,'maxResults':25,'videoDuration':'short'}
+        queries = [query.strip() for query in config['queries'].split(',') if query.strip()][:5]
+        for query in queries or ['']:
+            params = {'part':'snippet','type':'video','order':'viewCount','publishedAfter':since,'maxResults':25,'videoDuration':'short'}
+            if query: params['q'] = query
             if config.get('region','ALL') != 'ALL': params['regionCode'] = config['region']
             result = youtube('search', params)
             ids.update(item['id']['videoId'] for item in result.get('items', []))
@@ -467,6 +470,7 @@ class Handler(BaseHTTPRequestHandler):
             body = ('\ufeff'+output.getvalue()).encode('utf-8')
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
+                 '/ranking':'ranking.html','/ranking.js':'ranking.js',
                  '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
@@ -479,6 +483,18 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get('Host'): return self.send_json({'error':'허용되지 않은 요청입니다.'},403)
         try:
             length = int(self.headers.get('Content-Length','0'))
+            if self.path == '/api/ranking/render':
+                if not 0 < length <= 5 * ranking_shorts.MAX_FILE + 8192:
+                    raise ValueError('영상은 최대 5개, 파일당 200MB까지 올릴 수 있습니다.')
+                with tempfile.TemporaryDirectory() as directory:
+                    output = ranking_shorts.render(self.rfile, length, Path(directory))
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'video/mp4')
+                    self.send_header('Content-Length', str(output.stat().st_size))
+                    self.end_headers()
+                    with output.open('rb') as video:
+                        shutil.copyfileobj(video, self.wfile)
+                return
             if self.path.startswith('/api/production/upload?'):
                 query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 info=production.upload(query.get('id',[''])[0],self.rfile,length)
@@ -639,11 +655,13 @@ class Handler(BaseHTTPRequestHandler):
                     con.execute('INSERT OR REPLACE INTO research VALUES (?,?,?,?,?,?)',(video_id,saved,source_url,attribution,notes,status))
                 return self.send_json({'message':'추적 메모를 저장했습니다.'})
             if self.path == '/api/settings':
-                if any(k not in data for k in ('queries','days','min_views','hour_kst','schedule')): raise ValueError('검색어·기간·최소 조회수·수집 시각·자동 수집 값을 모두 입력하세요.')
-                config = {k:str(data[k]).strip() for k in ('queries','days','min_views','hour_kst','schedule')}
+                required = ('days','min_views','hour_kst','schedule')
+                if any(k not in data for k in required): raise ValueError('기간·최소 조회수·수집 시각·자동 수집 값을 모두 입력하세요.')
+                config = {k:str(data[k]).strip() for k in required}
+                config['queries'] = str(data.get('queries','')).strip()
                 config['region'] = str(data.get('region','ALL'))
                 if config['region'] not in ('ALL','KR','US','TW','JP'): raise ValueError('지원하지 않는 검색 지역입니다.')
-                if not config['queries'].strip() or len(config['queries'])>500: raise ValueError('검색어를 입력하세요. 최대 500자입니다.')
+                if len(config['queries'])>500: raise ValueError('검색어는 최대 500자입니다.')
                 if not all(re.fullmatch(r'[0-9]{1,13}',config[k]) for k in ('days','min_views','hour_kst')): raise ValueError('기간·최소 조회수·수집 시각은 숫자로 입력하세요.')
                 if not 1 <= int(config['days']) <= 14 or not 0 <= int(config['min_views']) <= 10**12 or not 0 <= int(config['hour_kst']) <= 23 or config['schedule'] not in ('true','false'): raise ValueError('필터 설정을 확인하세요.')
                 with connect() as con: con.executemany('INSERT OR REPLACE INTO settings VALUES (?,?)',config.items())
