@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as directory:
                 assert response.headers['Content-Range'].startswith('bytes 0-9/')
             with urllib.request.urlopen(BASE+'/api/production/asset?id='+ident+'&kind=archive') as response:archive_bytes=response.read()
             with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
-                assert set(archive.namelist())=={'short.mp4','captions.srt','project.json'}
+                assert set(archive.namelist())=={'short.mp4','captions.srt','project.json','upload-sheet.csv'}
             page.screenshot(path='/tmp/mflow-production-desktop.png',full_page=True)
             page.locator('[data-close="production-dialog"]').click();page.screenshot(path='/tmp/mflow-projects-desktop.png',full_page=True)
             page.reload(wait_until='networkidle');page.locator('[data-view="projects"]').click();page.wait_for_selector('[data-open-project]')

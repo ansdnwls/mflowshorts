@@ -14,6 +14,7 @@ import ranking_shorts
 import tempfile
 import subtitle_translation
 import caption_drafts
+import highlights
 import reference_captions
 import shorts_bundle
 import publishing
@@ -23,6 +24,7 @@ import scene_analysis
 import project_import
 import workflow
 import comment_picker
+import cc_library
 import os
 import sqlite3
 import threading
@@ -62,6 +64,7 @@ def init():
     shorts_performance.init()
     material_library.init()
     scene_analysis.init()
+    cc_library.init(connect)
     with connect() as con:
         con.executescript('''CREATE TABLE IF NOT EXISTS videos (
           id TEXT PRIMARY KEY, platform TEXT, title TEXT, channel TEXT, url TEXT,
@@ -446,6 +449,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200);self.send_header('Content-Type',mimetypes.guess_type(filename)[0] or 'application/octet-stream');self.send_header('Content-Length',str(path.stat().st_size));self.send_header('Content-Disposition','attachment; filename='+filename);self.end_headers()
             with path.open('rb') as file: shutil.copyfileobj(file,self.wfile)
             return
+        if self.path == '/api/cc/state' or self.path.startswith('/api/cc/state?'):
+            cc_library.sync_render_status()
+            key=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key',[''])[0]
+            return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),
+                                   'media_installed':MEDIA_PYTHON.is_file()})
         if self.path == '/api/state': return self.send_json(state())
         if self.path == '/api/export':
             snapshot = state()
@@ -459,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
                  '/ranking':'ranking.html','/ranking.js':'ranking.js',
-                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js'}
+                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
         body = (ROOT/'web'/name).read_bytes()
@@ -530,6 +538,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'ok':True})
             if self.path == '/api/production/translate-subtitles':
                 return self.send_json({'lines': subtitle_translation.translate(data)})
+            if self.path == '/api/production/highlights':
+                return self.send_json(highlights.suggest(str(data.get('id','')),data.get('length',highlights.DEFAULT_LENGTH)))
             if self.path == '/api/production/caption-drafts':
                 return self.send_json({'lines': caption_drafts.build(data)})
             if self.path == '/api/production/frame':
@@ -596,6 +606,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/production/render':
                 result = production.start_render(str(data.get('id','')))
                 return self.send_json(result, 200 if result['status']=='completed' else 202)
+            if self.path == '/api/cc/search':
+                if not os.environ.get('YOUTUBE_API_KEY'): raise ValueError('CC 영상 검색에는 YOUTUBE_API_KEY가 필요해요. 서버를 켜기 전에 set YOUTUBE_API_KEY=키 를 입력하세요.')
+                return self.send_json(cc_library.search(data,youtube,bool(data.get('force'))))
+            if self.path == '/api/cc/start':
+                return self.send_json(cc_library.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/media/jobs': return self.send_json({'job_id':start_media_job(data)},202)
             if self.path == '/api/scan': return self.send_json({'message':scan()})
             if self.path == '/api/bookmarks':
@@ -662,6 +677,7 @@ def main():
             production.recover_renders()
             project_import.recover()
             publishing.recover()
+            cc_library.recover()
             with connect() as con:
                 con.execute("""UPDATE scene_analyses SET status='error',message='서버 재시작으로 분석이 중단됐습니다. 다시 실행하세요.'
                                WHERE status IN ('preparing','analyzing')""")
