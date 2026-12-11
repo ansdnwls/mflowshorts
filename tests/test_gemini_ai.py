@@ -114,6 +114,20 @@ class GeminiTests(unittest.TestCase):
             self.assertEqual(applied, ['captions', 'narration'])
             self.assertEqual(voice.call_args.args[2], 25)
 
+    def test_karaoke_fills_words_over_the_spoken_part(self):
+        text = production.karaoke_text(production.cue_lines('자, 간다! 저걸 넣네'), 1.0, 3.25, '#ffffff')
+        self.assertTrue(text.startswith('{\\1c&H004ae3ff&\\2c&H00ffffff&}'))
+        self.assertEqual(sum(int(n) for n in __import__('re').findall(r'\\kf(\d+)', text)), 200)
+        doc = {'headline': '제목', 'settings': {'karaoke': True}, 'cues': production.cues([{'text': '안녕 하세요', 'start': 0, 'end': 1.5}])}
+        ass, srt = production.subtitles(doc, production.STYLES['basic'], 5, True)
+        self.assertIn('\\kf', ass)
+        self.assertIn('안녕 하세요', srt)
+        doc['settings']['karaoke'] = False
+        self.assertNotIn('\\kf', production.subtitles(doc, production.STYLES['basic'], 5, True)[0])
+        self.assertIs(production.settings({'karaoke': True})['karaoke'], True)
+        with self.assertRaises(ValueError):
+            production.settings({'karaoke': 'yes'})
+
     def test_response_json_accepts_fenced_text_and_rejects_garbage(self):
         body = json.dumps({'candidates': [{'content': {'parts': [{'text': '```json\n{"a": 1}\n```'}]}}]})
         self.assertEqual(gemini_ai.response_json(body), {'a': 1})

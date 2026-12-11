@@ -147,7 +147,7 @@ def store(p, con=None):
                     (job_status, p['id'], p['render_job_id']))
 
 
-def default_settings():return {'style':'basic','duration':58,'start':0,'mute':False,'mirror':False,'captions':True,'layout':'band','title_font':'','caption_font':'',**{k:0 for k in OFFSETS}}
+def default_settings():return {'style':'basic','duration':58,'start':0,'mute':False,'mirror':False,'captions':True,'karaoke':False,'layout':'band','title_font':'','caption_font':'',**{k:0 for k in OFFSETS}}
 # Up/down nudges set in the editor, in 720x1280 design pixels (positive = lower). Saved with the channel template.
 OFFSETS=('title_y','credit_y','caption_y','comment_y')
 OFFSET_LIMIT=300
@@ -260,7 +260,7 @@ def settings(data):
             result[k]=int(round(float(result[k])))
             if not -OFFSET_LIMIT<=result[k]<=OFFSET_LIMIT:raise ValueError
     except (ValueError,TypeError,OverflowError):raise ValueError(f'위치 조정은 -{OFFSET_LIMIT}~{OFFSET_LIMIT} 사이로 입력하세요.') from None
-    if result['style'] not in STYLES or result['layout'] not in LAYOUTS or any(type(result[k]) is not bool for k in ('mute','mirror','captions')):raise ValueError('스타일 설정을 확인하세요.')
+    if result['style'] not in STYLES or result['layout'] not in LAYOUTS or any(type(result[k]) is not bool for k in ('mute','mirror','captions','karaoke')):raise ValueError('스타일 설정을 확인하세요.')
     return result
 
 
@@ -849,7 +849,27 @@ def cue_lines(text):
     return lines
 
 
-def cue_events(items,style,layout,duration,shift=0):
+KARAOKE_COLOR='#ffe34a'
+KARAOKE_TAIL=0.25  # the Gemini voice step holds each line 0.25 s after the voice ends
+
+
+def karaoke_text(lines,start,end,base):
+    """Words fill from the caption colour to yellow over the spoken part of the line (ASS \\kf)."""
+    words=[word for line in lines for word,_ in line]
+    speak=max(0.3,(end-start)-(KARAOKE_TAIL if end-start>0.8 else 0))
+    weights=[max(1,len(word)) for word in words]
+    total=sum(weights);used=0;done=0;parts=[]
+    fill=KARAOKE_COLOR if base.lower()!=KARAOKE_COLOR else '#4ad8ff'
+    for line in lines:
+        chunk=[]
+        for word,_ in line:
+            done+=max(1,len(word));target=round(speak*100*done/total)
+            chunk.append('{\\kf'+str(max(1,target-used))+'}'+ass_text(word));used=target
+        parts.append(' '.join(chunk))
+    return '{\\1c'+ass_color(fill)+'\\2c'+ass_color(base)+'}'+r'\N'.join(parts)
+
+
+def cue_events(items,style,layout,duration,shift=0,karaoke=False):
     """ASS events and SRT text for the caption timeline."""
     video_bottom=HEIGHT if layout=='fill' else VIDEO_BOTTOM
     anchors={'top':(8,TITLE_HEIGHT+px(40)),'middle':(5,(TITLE_HEIGHT+video_bottom)//2),'bottom':(2,CAPTION_BOTTOM.get(layout,CAPTION_BOTTOM['band']))}
@@ -862,7 +882,8 @@ def cue_events(items,style,layout,duration,shift=0):
         name=f'Cue{index}' if custom else CUE_LOOKS[cue['look']]
         base=custom.get('color',cue_color(cue['look'],style))
         mark=custom.get('color',style['highlight'] if cue['look']!='accent' else style['caption'])
-        text=r'\N'.join(' '.join(('{\\c'+ass_color(mark)+'}'+ass_text(w)+'{\\c'+ass_color(base)+'}') if marked else ass_text(w) for w,marked in line) for line in cue_lines(cue['text']))
+        if karaoke:text=karaoke_text(cue_lines(cue['text']),start,min(end,duration),base)
+        else:text=r'\N'.join(' '.join(('{\\c'+ass_color(mark)+'}'+ass_text(w)+'{\\c'+ass_color(base)+'}') if marked else ass_text(w) for w,marked in line) for line in cue_lines(cue['text']))
         if cue['sub']:text+=r'\N{\fs'+str(cue_sub_size(cue['look'],custom))+r'\i0\c'+ass_color(custom.get('color','#ffffff'))+'}'+ass_text(cue['sub'])
         align,y=anchors[cue['pos']]
         events.append(f'Dialogue: 0,{ass_time(start)},{ass_time(end)},{name},,0,0,0,,{{\\an{align}\\pos({WIDTH//2},{y+px(cue["y"])+shift})}}{text}')
@@ -1259,7 +1280,7 @@ def subtitles(doc,style,duration,captions,title_font=None,caption_font=None,layo
         ass.append(f'Dialogue: 15,{ass_time(start)},{ass_time(end)},Caption,,0,0,0,,{tags}{ass_text(quote["text"])}')
     # Explicit timeline edits take precedence over automatic sentence captions.
     if doc.get('cues'):
-        events,srt=cue_events(doc['cues'],style,layout,duration,shift['caption_y'])
+        events,srt=cue_events(doc['cues'],style,layout,duration,shift['caption_y'],bool((doc.get('settings') or {}).get('karaoke')))
         if captions:ass.extend(events)
         return '\n'.join(ass)+'\n',srt
     srt=[];events=[]

@@ -8,7 +8,8 @@ section.querySelector('h3').after(bar);
 bar.querySelector('#timeline-wide').after(section.querySelector('.timeline-zoom'));
 const slot=document.createElement('div');
 slot.id='timeline-wide-slot';
-document.querySelector('.production-workspace').after(slot);
+// Dock under the editing column so the phone preview (and its captions) stays uncovered.
+document.querySelector('.production-workspace>div:not(.preview-pane)').append(slot);
 const home=document.createComment('timeline-home');
 section.before(home);
 function setWide(wide){
@@ -23,7 +24,7 @@ setWide(localStorage.getItem('mflow-timeline-wide')!=='0');
 // ---- live playback: source video in edit order + narration/music clips at their timeline place
 const players={narration:new Audio(),music:new Audio()};
 for(const audio of Object.values(players))audio.preload='auto';
-let live=false,frame=0,savedVolume=null;
+let live=false,frame=0,savedVolume=null,lastPaint=0;
 function mix(){return typeof audioMix!=='undefined'&&audioMix?audioMix:null;}
 function trackSource(key){
   const track=mix()?.[key],clip=track?.clip;
@@ -50,6 +51,7 @@ function sync(){
   const end=typeof mixerDuration==='function'?mixerDuration():0;
   if(!clipItems.length&&end&&time>=end-0.03){stop();return;}
   if(clipItems.length&&!clipPlaying&&video.paused){stop();return;}
+  if($('#production-form').elements.karaoke?.checked&&performance.now()-lastPaint>80){lastPaint=performance.now();stylePreview();}
   frame=requestAnimationFrame(sync);
 }
 function start(){
