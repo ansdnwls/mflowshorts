@@ -6,11 +6,13 @@ OpenAI speech requires an explicit engine selection and a server API key.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from typing import Protocol
@@ -169,6 +171,98 @@ class OpenAITTS:
         output_path.write_bytes(audio)
 
 
+def gemini_api_key():
+    return os.environ.get('GEMINI_API_KEY') or os.environ.get('GOOGLE_API_KEY')
+
+
+def _post(url, payload, headers, label, limit=40 * 1024 * 1024, timeout=120):
+    request = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                                     headers={'Content-Type': 'application/json', **headers})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(limit + 1)
+    except urllib.error.HTTPError as exc:
+        detail = ''
+        try:
+            detail = json.loads(exc.read(64 * 1024)).get('error', {}).get('message', '')[:200]
+        except (ValueError, AttributeError, OSError):
+            pass
+        raise ValueError(f'{label} 요청이 거절됐습니다 (HTTP {exc.code}). 키·요금제·모델 이름을 확인하세요. {detail}'.strip()) from None
+    except (urllib.error.URLError, TimeoutError, OSError):
+        raise ValueError(f'{label}에 연결하지 못했습니다. 인터넷 연결을 확인하세요.') from None
+    if len(body) > limit:
+        raise ValueError(f'{label} 응답이 너무 큽니다.')
+    return body
+
+
+def write_pcm_wav(output_path, pcm, rate=24000, channels=1, width=2):
+    with wave.open(str(output_path), 'wb') as audio:
+        audio.setparams((channels, width, rate, 0, 'NONE', 'not compressed'))
+        audio.writeframes(pcm)
+
+
+class GeminiTTS:
+    """Gemini speech generation with the same GEMINI_API_KEY used for video analysis."""
+
+    mock = False
+
+    def __init__(self, voice=None, model=None):
+        if not gemini_api_key():
+            raise ValueError('Gemini 음성에는 GEMINI_API_KEY 설정이 필요합니다.')
+        self.model = model or os.environ.get('MFLOW_GEMINI_TTS_MODEL', 'gemini-3.8-flash-tts')
+        self.voice = voice or os.environ.get('MFLOW_GEMINI_VOICE', 'Kore')
+        self.style = os.environ.get('MFLOW_GEMINI_TTS_STYLE', '').strip()
+        self.name = f'gemini:{self.model}:{self.voice}'
+
+    def synthesize(self, text, output_path):
+        prompt = f'{self.style}: {text}' if self.style else text
+        payload = {'contents': [{'parts': [{'text': prompt}]}],
+                   'generationConfig': {'responseModalities': ['AUDIO'], 'speechConfig': {
+                       'voiceConfig': {'prebuiltVoiceConfig': {'voiceName': self.voice}}}}}
+        body = _post(f'https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent',
+                     payload, {'x-goog-api-key': gemini_api_key()}, 'Gemini 음성')
+        try:
+            parts = json.loads(body)['candidates'][0]['content']['parts']
+            inline = next(part.get('inlineData') or part.get('inline_data') for part in parts
+                          if part.get('inlineData') or part.get('inline_data'))
+            audio = base64.b64decode(inline['data'])
+            mime = inline.get('mimeType') or inline.get('mime_type') or ''
+        except (KeyError, IndexError, StopIteration, TypeError, ValueError):
+            raise ValueError('Gemini 음성 응답에서 오디오를 찾지 못했습니다.') from None
+        if audio[:4] == b'RIFF':
+            output_path.write_bytes(audio)
+        else:
+            # Raw 16-bit little-endian PCM, e.g. audio/L16;codec=pcm;rate=24000
+            match = re.search(r'rate=(\d+)', mime)
+            write_pcm_wav(output_path, audio, int(match.group(1)) if match else 24000)
+
+
+class FishAudioTTS:
+    """Fish Audio TTS (https://fish.audio). FISH_AUDIO_VOICE_ID picks a saved voice model."""
+
+    mock = False
+
+    def __init__(self):
+        self.key = os.environ.get('FISH_AUDIO_API_KEY')
+        if not self.key:
+            raise ValueError('Fish Audio 음성에는 FISH_AUDIO_API_KEY 설정이 필요합니다.')
+        self.voice = os.environ.get('FISH_AUDIO_VOICE_ID', '').strip()
+        self.model = os.environ.get('FISH_AUDIO_MODEL', '').strip()
+        self.name = 'fishaudio:' + (self.model or 'default') + ':' + (self.voice or 'default')
+
+    def synthesize(self, text, output_path):
+        payload = {'text': text, 'format': 'wav'}
+        if self.voice:
+            payload['reference_id'] = self.voice
+        headers = {'Authorization': 'Bearer ' + self.key}
+        if self.model:
+            headers['model'] = self.model
+        output_path.write_bytes(_post('https://api.fish.audio/v1/tts', payload, headers, 'Fish Audio 음성'))
+
+
+ENGINES = ('mock', 'sapi', 'onecore', 'openai', 'gemini', 'fishaudio')
+
+
 def configured_engine(name=None) -> TTSEngine:
     name = (name if name is not None else os.environ.get('MFLOW_TTS_ENGINE', 'mock')).strip().lower()
     if name == 'mock':
@@ -179,7 +273,11 @@ def configured_engine(name=None) -> TTSEngine:
         return WindowsOneCore()
     if name == 'openai':
         return OpenAITTS()
-    raise ValueError('MFLOW_TTS_ENGINE은 mock, sapi, onecore, openai 중 하나여야 합니다.')
+    if name == 'gemini':
+        return GeminiTTS()
+    if name == 'fishaudio':
+        return FishAudioTTS()
+    raise ValueError('MFLOW_TTS_ENGINE은 ' + ', '.join(ENGINES) + ' 중 하나여야 합니다.')
 
 
 def script_fingerprint(script: dict) -> str:

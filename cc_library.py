@@ -255,7 +255,13 @@ def start(data, youtube, worker, python, spawn=True):
     elif mode == 'editor':
         job(project_id, 'done', '편집기에서 원본이 들어오면 바로 편집할 수 있어요.')
     elif spawn:
-        threading.Thread(target=auto_short, args=(project_id,), daemon=True).start()
+        ai = data.get('ai') is True
+        if ai:
+            import gemini_ai
+            if not gemini_ai.configured():
+                job(project_id, 'error', 'Gemini 해설에는 GEMINI_API_KEY가 필요해요. 편집기에서 이어서 만들 수 있어요.')
+                return {'project_id': project_id, 'status': 'error', 'message': 'GEMINI_API_KEY가 없어요.'}
+        threading.Thread(target=auto_short, args=(project_id,), kwargs={'ai': ai}, daemon=True).start()
     return {'project_id': project_id, 'status': imported.get('status'), 'message': imported.get('message', '')}
 
 
@@ -282,8 +288,12 @@ def best_range(project_id):
     return round(start, 1), length
 
 
-def auto_short(project_id, wait=wait_import):
-    """Import -> highlight cut -> approve -> render. Every failure leaves an editable project."""
+def auto_short(project_id, wait=wait_import, ai=False, automate=None):
+    """Import -> highlight cut -> (Gemini Korean narration) -> approve -> render.
+
+    Every failure leaves an editable project. With ai=True a Gemini failure stops the job
+    instead of rendering a plain re-upload without the Korean commentary layer.
+    """
     try:
         record = wait(project_id)
         if record.get('status') != 'imported':
@@ -294,6 +304,12 @@ def auto_short(project_id, wait=wait_import):
         doc = production.project(project_id)['document']
         production.update_project({'id': project_id, 'settings': {**doc['settings'], 'start': start, 'duration': length},
                                    'clips': [{'start': start, 'end': round(start + length, 1)}]})
+        if ai:
+            job(project_id, 'running', 'Gemini가 영상을 보고 한국어 해설과 음성을 만드는 중이에요.')
+            if automate is None:
+                import gemini_ai
+                automate = gemini_ai.automate
+            automate(project_id)
         production.approve(project_id)
         job(project_id, 'running', f'{start:g}초부터 {length:g}초 구간으로 영상을 만드는 중이에요.')
         result = production.start_render(project_id)

@@ -23,6 +23,7 @@ import project_import
 import workflow
 import comment_picker
 import cc_library
+import gemini_ai
 import os
 import sqlite3
 import threading
@@ -370,6 +371,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith('/api/scenes/state?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             return self.send_json(scene_analysis.state(query.get('id',[''])[0]))
+        if self.path.startswith('/api/gemini/state?'):
+            query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            return self.send_json(gemini_ai.state(query.get('id',[''])[0]))
         if self.path.startswith('/api/scenes/frame?'):
             query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             try:path=scene_analysis.frame(query.get('id',[''])[0],int(query.get('index',['-1'])[0]))
@@ -449,7 +453,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == '/api/cc/state' or self.path.startswith('/api/cc/state?'):
             cc_library.sync_render_status()
             key=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key',[''])[0]
-            return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),
+            return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),'gemini_ready':gemini_ai.configured(),
                                    'media_installed':MEDIA_PYTHON.is_file()})
         if self.path == '/api/state': return self.send_json(state())
         if self.path == '/api/export':
@@ -463,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
             body = ('\ufeff'+output.getvalue()).encode('utf-8')
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
-                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js'}
+                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
         body = (ROOT/'web'/name).read_bytes()
@@ -492,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'error':'참고 영상 업로드 시간이 초과됐습니다.'},408)
             large_requests = ('/api/production/analysis','/api/production/recovery',
                               '/api/production/update','/api/production/caption-drafts','/api/scenes/review',
-                              '/api/materials/save')
+                              '/api/materials/save','/api/gemini/apply')
             limit = 1024 * 1024 if self.path in large_requests else 16384
             if length < 0 or length > limit: raise ValueError('요청이 너무 큽니다.')
             data = json.loads(self.rfile.read(length) or b'{}')
@@ -506,6 +510,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/materials/outcomes':
                 material_library.outcome(data)
                 return self.send_json({'message':'재가공 버전의 성과를 기록했습니다.'})
+            if self.path == '/api/gemini/analyze':
+                return self.send_json(gemini_ai.start(str(data.get('id','')),data.get('tone','')),202)
+            if self.path == '/api/gemini/apply':
+                return self.send_json(gemini_ai.apply(str(data.get('id','')),data.get('kind'),data.get('lines'),
+                                                      data.get('headline'),data.get('post_caption'),
+                                                      data.get('show_original') is True))
+            if self.path == '/api/gemini/voice':
+                return self.send_json(gemini_ai.start_voice(str(data.get('id','')),data.get('engine'),
+                                                            data.get('source_volume',25)),202)
             if self.path == '/api/scenes/start':
                 ident=scene_analysis.start(str(data.get('project_id','')),data.get('action'),data.get('interval',2))
                 return self.send_json({'id':ident},202)
