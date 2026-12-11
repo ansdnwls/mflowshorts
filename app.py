@@ -10,6 +10,8 @@ import uuid
 import shutil
 import mimetypes
 import production
+import ranking_shorts
+import tempfile
 import subtitle_translation
 import caption_drafts
 import reference_captions
@@ -456,6 +458,7 @@ class Handler(BaseHTTPRequestHandler):
             body = ('\ufeff'+output.getvalue()).encode('utf-8')
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
+                 '/ranking':'ranking.html','/ranking.js':'ranking.js',
                  '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
@@ -468,6 +471,18 @@ class Handler(BaseHTTPRequestHandler):
         if origin and urllib.parse.urlsplit(origin).netloc != self.headers.get('Host'): return self.send_json({'error':'허용되지 않은 요청입니다.'},403)
         try:
             length = int(self.headers.get('Content-Length','0'))
+            if self.path == '/api/ranking/render':
+                if not 0 < length <= 5 * ranking_shorts.MAX_FILE + 8192:
+                    raise ValueError('영상은 최대 5개, 파일당 200MB까지 올릴 수 있습니다.')
+                with tempfile.TemporaryDirectory() as directory:
+                    output = ranking_shorts.render(self.rfile, length, Path(directory))
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'video/mp4')
+                    self.send_header('Content-Length', str(output.stat().st_size))
+                    self.end_headers()
+                    with output.open('rb') as video:
+                        shutil.copyfileobj(video, self.wfile)
+                return
             if self.path.startswith('/api/production/upload?'):
                 query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
                 info=production.upload(query.get('id',[''])[0],self.rfile,length)
