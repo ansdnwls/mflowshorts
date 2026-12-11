@@ -55,8 +55,12 @@ function Find-Python {
 
 function Test-Install {
     if (-not (Test-Path -LiteralPath $VenvPython)) { return $false }
-    $out = @(& $VenvPython -c "import torch, demucs.separate; print('cuda=' + str(torch.cuda.is_available())); print('gpu=' + (torch.cuda.get_device_name(0) if torch.cuda.is_available() else '-'))" 2>$null)
-    if ($LASTEXITCODE -ne 0) { return $false }
+    $out = @(& $VenvPython -c "import torch, demucs.separate; print('cuda=' + str(torch.cuda.is_available())); print('gpu=' + (torch.cuda.get_device_name(0) if torch.cuda.is_available() else '-'))" 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        # Show why (missing package, DLL error) instead of hiding it.
+        $out | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+        return $false
+    }
     $text = ($out | ForEach-Object { "$_".Trim() }) -join ', '
     if ($text -match 'cuda=True') { Write-Ok "Demucs 준비됨, 그래픽카드 사용: $text" }
     else { Write-Warn "Demucs 준비됨, 하지만 CPU 로 돌아갑니다 (느림): $text" }
@@ -71,8 +75,8 @@ function Get-TorchIndex {
 
 function Test-Effects {
     if (-not (Test-Path -LiteralPath $SfxPointer)) { return $false }
-    & $VenvPython -c "import torch, torchaudio, librosa, spafe, soundfile, yaml" 2>$null
-    if ($LASTEXITCODE -ne 0) { return $false }
+    $out = @(& $VenvPython -c "import torch, torchaudio, librosa, spafe, soundfile, yaml, numpy" 2>&1)
+    if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }; return $false }
     Write-Ok '효과음 분리 준비됨 (대사/음악/효과음 → 효과음만 남김)'
     return $true
 }
@@ -156,7 +160,8 @@ Write-Step 'PyTorch 내려받기 (수 GB, 몇 분 걸립니다)'
 if ($LASTEXITCODE -ne 0) { Stop-WithError 'PyTorch 설치 실패. 인터넷 연결을 확인하고 다시 실행하세요 (받은 부분은 이어집니다).' }
 
 Write-Step 'Demucs 설치'
-& $VenvPython -m pip install 'demucs>=4.1'
+# demucs imports numpy but does not list it; torch on Windows does not bring it either.
+& $VenvPython -m pip install 'demucs>=4.1' numpy
 if ($LASTEXITCODE -ne 0) { Stop-WithError 'Demucs 설치 실패. 위 오류를 Claude에게 보내 주세요.' }
 
 if (-not (Test-Install)) { Stop-WithError 'Demucs 를 불러오지 못했습니다. 위 오류를 Claude에게 보내 주세요.' }
