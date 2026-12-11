@@ -73,7 +73,7 @@ def probe_channels(path):
     result = subprocess.run(
         ['ffprobe', '-v', 'error', *audio_mixer.input_args(path, production.SOURCE_FORMATS),
          '-select_streams', 'a:0', '-show_entries', 'stream=channels:format=duration', '-of', 'json'],
-        capture_output=True, check=True, timeout=30,
+        capture_output=True, check=True, timeout=180,
     )
     data = json.loads(result.stdout)
     return int(data['streams'][0].get('channels') or 1), float(data['format'].get('duration') or 0)
@@ -117,7 +117,11 @@ def separate_now(project_id, engine_name=None, log=None):
     if not doc.get('source', {}).get('audio'):
         raise ValueError('원본에 소리가 없어요.')
     source = production.asset(project_id, 'source')
-    channels, length = probe_channels(source)
+    try:
+        channels, length = probe_channels(source)
+    except (subprocess.SubprocessError, ValueError, KeyError, IndexError, OSError):
+        # A slow disk or a virus scan can stall ffprobe; the upload already recorded the length.
+        channels, length = 2, float(doc['source'].get('duration') or 0)
     if length > MAX_SOURCE:
         raise ValueError('원본이 30분보다 길어요. 필요한 부분만 잘라서 가져오세요.')
     engine_name = engine_name or engine()
@@ -141,10 +145,14 @@ def separate_now(project_id, engine_name=None, log=None):
             graph = ['-filter_complex', simple_filter(), '-map', '[out]']
         else:
             raise ValueError('분리 방식을 확인하세요.')
-        partial = scratch / 'background.wav'
+        # Write next to the target: os.replace cannot move a file from the temp drive (C:) to F:.
+        partial = stem.with_name('background.partial.wav')
         subprocess.run([*audio_mixer.COMMAND, '-loglevel', 'error', *args, *graph, '-ar', '48000', '-ac', '2',
                         '-c:a', 'pcm_s16le', str(partial)], capture_output=True, check=True, timeout=600)
-        os.replace(partial, stem)
+        try:
+            os.replace(partial, stem)
+        finally:
+            partial.unlink(missing_ok=True)
     data = {'engine': engine_name, 'source': doc['source'].get('filename'), 'created_at': production.now()}
     meta.write_text(json.dumps(data), encoding='utf-8')
     return data

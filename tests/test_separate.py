@@ -89,6 +89,14 @@ class SeparateTests(unittest.TestCase):
         production.store(p)
         self.assertIsNone(separate.stem_path(production.project(self.project)))
 
+    def test_slow_probe_falls_back_and_no_temp_file_is_left(self):
+        self.upload(STEREO)
+        slow = subprocess.TimeoutExpired(['ffprobe'], 30)
+        with patch.object(separate, 'probe_channels', side_effect=slow):
+            self.assertEqual(separate.separate_now(self.project)['engine'], 'simple')
+        stem = separate.stem_path(production.project(self.project))
+        self.assertEqual(sorted(p.name for p in stem.parent.glob('background*')), ['background.json', 'background.wav'])
+
     def test_mono_source_needs_the_ai_engine(self):
         self.upload('sine=frequency=440:duration={d}')
         with self.assertRaisesRegex(ValueError, '모노'):
