@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import shutil
@@ -53,7 +54,8 @@ class SeparateTests(unittest.TestCase):
         self.root = Path(folder.name)
         for module, name, value in ((app, 'DB', self.root / 'db.sqlite'),
                                     (production, 'PROJECT_ROOT', self.root / 'projects'),
-                                    (separate, 'POINTER', self.root / 'none.txt')):
+                                    (separate, 'POINTER', self.root / 'none.txt'),
+                                    (separate, 'SFX_POINTER', self.root / 'none.json')):
             change = patch.object(module, name, value)
             change.start()
             self.addCleanup(change.stop)
@@ -124,13 +126,45 @@ shutil.copy(args[-1], out / 'no_vocals.wav')
         stem = separate.stem_path(production.project(self.project))
         self.assertGreater(band(stem, 440, 2), 3000)  # fake keeps everything: proves the file came through
 
+    def fake_effects(self):
+        """A stand-in for scripts/sfx_separate.py: 'effects' = the side signal (the 1000 Hz street)."""
+        fake = self.root / 'sfx_python'
+        fake.write_text(f'''#!{sys.executable}
+import subprocess, sys
+args = sys.argv[1:]
+assert args[0].endswith('sfx_separate.py') and '--checkpoint' in args, args
+subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', args[-2], '-af',
+                'pan=stereo|c0=0.7*c0-0.7*c1|c1=0.7*c0-0.7*c1', args[-1]], check=True)
+''')
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        (self.root / 'model.chpt').write_bytes(b'x')
+        (self.root / 'cfg.yaml').write_text('x')
+        pointer = self.root / 'sfx.json'
+        pointer.write_text(json.dumps({'python': str(fake), 'msst': str(self.root), 'checkpoint': str(self.root / 'model.chpt'),
+                                       'config': str(self.root / 'cfg.yaml')}))
+        change = patch.object(separate, 'SFX_POINTER', pointer)
+        change.start()
+        self.addCleanup(change.stop)
+
+    def test_dub_without_effects_separator_has_no_original_sound(self):
+        self.upload(STEREO)
+        gemini_ai.apply(self.project, 'captions', [{'start': 0.5, 'end': 1.5, 'text': '자, 간다!'}])
+        with patch.object(narration, 'configured_engine', return_value=FakeEngine()):
+            result = gemini_ai.voice(self.project, 'gemini', 0, background=True)
+        self.assertIn('효과음 분리가 설치되지 않아', result['message'])
+        self.assertNotIn('background_volume', production.project(self.project)['document']['audio_mix'])
+
+    @unittest.skipIf(os.name == 'nt', 'fake separator is a shell script')
     def test_dub_keeps_background_under_korean_voice(self):
+        self.fake_effects()
+        self.assertEqual(separate.engine(), 'effects')
         self.upload(STEREO)
         production.update_project({'id': self.project, 'clips': [{'start': 1, 'end': 5}]})
         gemini_ai.apply(self.project, 'captions', [{'start': 0.5, 'end': 1.5, 'text': '자, 간다!'}])
         with patch.object(narration, 'configured_engine', return_value=FakeEngine()):
             result = gemini_ai.voice(self.project, 'gemini', 0, background=True)
-        self.assertIn('배경음은 남겼어요', result['message'])
+        self.assertIn('원본 효과음은 남겼어요', result['message'])
+        self.assertEqual(separate.info(production.project(self.project))['engine'], 'effects')
         mix = production.project(self.project)['document']['audio_mix']
         self.assertEqual((mix['source_volume'], mix['background_volume']), (0, 100))
         production.approve(self.project)

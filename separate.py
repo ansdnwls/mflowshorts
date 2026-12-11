@@ -1,4 +1,9 @@
-"""Keep the background sound of the source while taking the voices out (for Korean dubs).
+"""Keep part of the source sound under a Korean dub.
+
+Engine 'effects' (default when installed; JIN 2026-12-12: "only the sound effects stay") splits the
+sound into speech / music / effects with BandIt (scripts/sfx_separate.py, installed by
+scripts\\install_voice_separator.cmd; place in data/sfx-path.json) and keeps only the effects, so
+neither voices nor anybody's music come through.
 
 Engine 'demucs' (AI, NVIDIA GPU recommended) runs Demucs htdemucs in its own Python, installed by
 scripts\\install_voice_separator.cmd; its place is in data/demucs-path.txt or MFLOW_DEMUCS_PYTHON.
@@ -21,12 +26,15 @@ import production
 
 ROOT = Path(__file__).parent
 POINTER = ROOT / 'data/demucs-path.txt'
+SFX_POINTER = ROOT / 'data/sfx-path.json'
+SFX_SCRIPT = ROOT / 'scripts/sfx_separate.py'
 FILE = 'background.wav'
 META = 'background.json'
 MAX_SOURCE = 30 * 60
 JOBS = {}
 JOBS_LOCK = threading.Lock()
-ENGINE_NAMES = {'demucs': 'AI 분리 (Demucs)', 'simple': '간이 분리 (가운데 소리 빼기)'}
+ENGINE_NAMES = {'effects': 'AI 효과음만 남기기 (목소리·음악 제거)', 'demucs': 'AI 목소리만 빼기 (음악은 남음)',
+                'simple': '간이 분리 (가운데 소리 빼기, 음악은 남음)'}
 # Same start as the mixer's original branch: audio padded from pts 0, so stem time == source time.
 ALIGN = 'aresample=async=1:first_pts=0'
 
@@ -44,8 +52,27 @@ def demucs_python():
     return None
 
 
+def sfx_tool():
+    """{python, msst, checkpoint, config} for the effects engine, or None."""
+    try:
+        data = json.loads(SFX_POINTER.read_text(encoding='utf-8-sig')) if SFX_POINTER.is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    for key in ('python', 'msst', 'checkpoint', 'config'):
+        value = os.environ.get('MFLOW_SFX_' + key.upper()) or data.get(key)
+        if not value or not Path(value).exists():
+            return None
+        data[key] = value
+    return data
+
+
+def engines():
+    return [name for name, ready in (('effects', bool(sfx_tool())), ('demucs', bool(demucs_python())),
+                                     ('simple', True)) if ready]
+
+
 def engine():
-    return 'demucs' if demucs_python() else 'simple'
+    return engines()[0]
 
 
 def paths(p):
@@ -129,7 +156,23 @@ def separate_now(project_id, engine_name=None, log=None):
     stem.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='mflow-separate-') as scratch:
         scratch = Path(scratch)
-        if engine_name == 'demucs':
+        if engine_name == 'effects':
+            tool = sfx_tool()
+            if not tool:
+                raise ValueError('효과음 분리가 설치되지 않았어요. scripts\\install_voice_separator.cmd 를 실행하세요.')
+            wav = scratch / 'source.wav'
+            extract(source, wav)
+            result = scratch / 'effects.wav'
+            done = subprocess.run([tool['python'], str(SFX_SCRIPT), '--msst', tool['msst'], '--checkpoint', tool['checkpoint'],
+                                   '--config', tool['config'], str(wav), str(result)],
+                                  capture_output=True, timeout=3600, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
+            (stem.parent / 'separate.log').write_bytes(done.stdout[-20000:] + b'\n' + done.stderr[-20000:])
+            if done.returncode or not result.is_file():
+                tail = done.stderr.decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
+                raise ValueError(f'효과음 분리가 실패했어요. {tail[0][:200]} (프로젝트 audio\\separate.log 확인)')
+            args = ['-i', str(result)]
+            graph = ['-af', 'aresample=48000']
+        elif engine_name == 'demucs':
             python = demucs_python()
             if not python:
                 raise ValueError('AI 음성 분리가 설치되지 않았어요. scripts\\install_voice_separator.cmd 를 실행하세요.')
@@ -164,6 +207,7 @@ def state(project_id):
         job = dict(JOBS.get(project_id) or {})
     mix = p['document'].get('audio_mix') or {}
     return {'engine': engine(), 'engine_name': ENGINE_NAMES[engine()], 'ai': bool(demucs_python()),
+            'effects': bool(sfx_tool()), 'engines': [{'id': e, 'name': ENGINE_NAMES[e]} for e in engines()],
             'ready': info(p), 'job': job or None, 'background_volume': mix.get('background_volume', 0)}
 
 
@@ -186,13 +230,21 @@ def use(project_id, volume):
     return state(project_id)
 
 
-def keep_background(project_id, volume=100):
-    """Separate (if needed) and put the background under the dub. Returns the engine or None."""
+def keep_background(project_id, volume=100, only_effects=True):
+    """Separate (if needed) and put the stem under the dub. Returns the engine used, or None.
+
+    only_effects: use nothing but the effects engine (no voices, no music); without it installed
+    the dub simply has no original sound.
+    """
     p = production.project(project_id)
     if not p['document'].get('source', {}).get('audio'):
         return None
+    if only_effects and not sfx_tool():
+        return None
     try:
-        data = info(p) or separate_now(project_id)
+        data = info(p)
+        if not data or (only_effects and data.get('engine') != 'effects'):
+            data = separate_now(project_id, 'effects' if only_effects else None)
     except (ValueError, OSError, subprocess.SubprocessError):
         traceback.print_exc()
         return None

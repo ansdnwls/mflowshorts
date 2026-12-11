@@ -2,7 +2,7 @@
 let geminiState=null,geminiProject=null,geminiKind='captions',geminiRows=null,geminiTimer=null,geminiStamp=null;
 const geminiEngineNames={gemini:'Gemini 음성',fishaudio:'Fish Audio',openai:'OpenAI 음성',onecore:'Windows 음성 (OneCore)',sapi:'Windows 음성 (SAPI)',mock:'모의 (무음, 시험용)'};
 const geminiKindNames={captions:'한국어 더빙 자막 (원본 대사)',narration:'한국어 해설 대본'};
-const geminiVolumes={captions:0,narration:25};
+const geminiVolumes={captions:0,narration:0};
 function geminiSetVolume(){$('#gemini-source-volume').value=geminiVolumes[geminiKind];}
 function geminiDraft(){return geminiState?.result?.draft||null;}
 function geminiLineRows(){const draft=geminiDraft();return draft?(draft[geminiKind]||[]).map(r=>({...r})):[];}
@@ -27,6 +27,7 @@ function renderGemini(){
   engine.innerHTML=s.engines.map(k=>`<option value="${k}">${geminiEngineNames[k]||k}</option>`).join('');
   engine.value=kept&&s.engines.includes(kept)?kept:s.default_engine;
   $('#gemini-voice').hidden=false;
+  if(geminiStamp!==$('#music-track').dataset.stamp){$('#music-track').dataset.stamp=geminiStamp;loadMusic().catch(()=>{});}
   if(!draft){$('#gemini-result').innerHTML='';return;}
   if(!geminiRows)geminiRows=geminiLineRows();
   const voiceInfo=s.result.voice?`<p class="hint">마지막 음성: ${esc(s.result.voice.engine)} · ${s.result.voice.lines.length}줄${s.result.voice.tempo>1?` · ${s.result.voice.tempo}배속`:''}${s.result.voice.mock?' · 무음(모의)':''}</p>`:'';
@@ -70,14 +71,40 @@ async function loadBackground(id){
   const s=bgState,job=s.job,running=job?.status==='running',ready=s.ready;
   $('#background-run').disabled=running;$('#background-off').disabled=running||!s.background_volume;
   if(s.background_volume)$('#background-volume').value=s.background_volume;
+  const pick=$('#background-engine'),keptEngine=pick.value;
+  pick.innerHTML=s.engines.map(e=>`<option value="${e.id}">${esc(e.name)}</option>`).join('');
+  pick.value=keptEngine&&s.engines.some(e=>e.id===keptEngine)?keptEngine:s.engine;
+  const names={effects:'효과음만',demucs:'목소리만 뺀 소리 (음악 포함)',simple:'간이 분리 (음악 포함)'};
+  const keep=$('#gemini-keep-background');keep.disabled=!s.effects;if(!s.effects)keep.checked=false;
+  keep.parentElement.title=s.effects?'원본에서 목소리와 음악을 빼고 효과음만 남겨요':'효과음 분리를 설치하면 쓸 수 있어요: scripts\\install_voice_separator.cmd';
   $('#background-status').textContent=running?job.message:job?.status==='error'?job.message:
-    ready?`배경음 준비됨 (${ready.engine==='demucs'?'AI 분리':'간이 분리'})${s.background_volume?` · 원본 대신 배경음 ${s.background_volume}%가 깔려요 (원본 목소리 0%)`:' · 지금은 꺼져 있어요'}`:
-    `배경음 분리 방식: ${s.engine_name}${s.ai?'':' · AI 분리는 scripts\\install_voice_separator.cmd 로 설치해요'}`;
+    ready?`원본 소리 준비됨: ${names[ready.engine]||ready.engine}${s.background_volume?` · ${s.background_volume}%로 깔려요 (원본 그대로는 0%)`:' · 지금은 꺼져 있어요'}`:
+    s.effects?'기본: 원본 소리 없이 한국어 음성만. ③에서 "원본 효과음 남기기"를 켜 두면 효과음만 같이 깔려요.':
+    '기본: 원본 소리 없이 한국어 음성만. 원본 효과음을 남기려면 scripts\\install_voice_separator.cmd 로 효과음 분리를 설치하세요.';
   clearTimeout(bgTimer);
   if(running)bgTimer=setTimeout(()=>{if($('#production-dialog').open&&bgProject===id)loadBackground(id).then(()=>{if(bgState.job?.status!=='running')backgroundChanged(id);}).catch(e=>message(e.message));},2500);
 }
 window.loadBackground=loadBackground;
 async function backgroundChanged(id){await refreshProduction();if(id===activeProject&&$('#production-dialog').open)fillProduction(id,true);if(bgState?.job?.message)message(bgState.job.message);}
-$('#background-run').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/separate',{id,volume:Number($('#background-volume').value)||100});await loadBackground(id);}catch(e){message(e.message);}};
+$('#background-run').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/separate',{id,engine:$('#background-engine').value,volume:Number($('#background-volume').value)||100});await loadBackground(id);}catch(e){message(e.message);}};
 $('#background-off').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await request('/api/separate/use',{id,volume:0});await loadBackground(id);await refreshProduction();if(id===activeProject)fillProduction(id,true);}catch(e){message(e.message);}};
 $('#background-volume').onchange=async()=>{const id=geminiProject;if(!id||!bgState?.ready||!bgState.background_volume)return;try{await geminiPrepare();await request('/api/separate/use',{id,volume:Number($('#background-volume').value)});await loadBackground(id);await refreshProduction();if(id===activeProject)fillProduction(id,true);}catch(e){message(e.message);}};
+
+// ---- licensed background music (music/ folder) for sources whose own music must be replaced
+let musicState=null;
+async function loadMusic(){
+  musicState=await request('/api/music/library');
+  const select=$('#music-track'),kept=select.value,mood=geminiDraft()?.mood;
+  const groups=musicState.moods.map(m=>[m,musicState.tracks.filter(t=>t.mood===m)]).filter(([,list])=>list.length);
+  select.innerHTML=groups.length?groups.map(([m,list])=>`<optgroup label="${esc(m)}${m===mood?' (추천)':''}">${list.map(t=>`<option value="${t.id}">${esc(t.name)} · ${Math.round(t.duration)}초${t.attribution?' · 표시 필요':''}</option>`).join('')}</optgroup>`).join(''):'<option value="">music 폴더에 곡이 없어요</option>';
+  if(kept&&musicState.tracks.some(t=>t.id===kept))select.value=kept;
+  else if(mood){const first=musicState.tracks.find(t=>t.mood===mood);if(first)select.value=first.id;}
+  $('#music-use').disabled=!musicState.tracks.length;
+  $('#music-library-link').href=musicState.library_url;
+  $('#music-hint').textContent=`받은 곡은 ${musicState.folder}\\긴장 처럼 분위기 폴더에 넣으세요. 저작자 표시가 필요한 곡은 같은 이름의 .txt에 표시 문구를 넣으면 게시 설명에 들어가요.`;
+}
+const loadGeminiBase=window.loadGemini;
+window.loadGemini=async id=>{await loadGeminiBase(id);await loadMusic().catch(e=>message(e.message));};
+async function musicChanged(id,result){await refreshProduction();if(id===activeProject&&$('#production-dialog').open)fillProduction(id,true);message(result.message);}
+$('#music-use').onclick=async()=>{const id=geminiProject;if(!id||!$('#music-track').value)return;try{await geminiPrepare();await musicChanged(id,await request('/api/music/use',{id,track:$('#music-track').value}));}catch(e){message(e.message);}};
+$('#music-remove').onclick=async()=>{const id=geminiProject;if(!id)return;try{await geminiPrepare();await musicChanged(id,await request('/api/music/remove',{id}));}catch(e){message(e.message);}};

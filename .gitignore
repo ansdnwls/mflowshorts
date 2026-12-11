@@ -5,3 +5,5 @@ __pycache__/
 data/
 fonts/*
 !fonts/README.md
+music/*
+!music/README.md
