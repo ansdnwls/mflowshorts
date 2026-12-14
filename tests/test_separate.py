@@ -198,3 +198,16 @@ subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', args[-2], '-af',
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ErrorLineTests(unittest.TestCase):
+    def test_picks_exception_line_not_caret(self):
+        stderr = (b'Traceback (most recent call last):\n  File "x.py", line 1\n'
+                  b'yaml.constructor.ConstructorError: could not determine a constructor\n'
+                  b'  in "<unicode string>", line 65, column 16:\n      mixup_probs: !!python/tuple\n'
+                  b'                   ^\n')
+        self.assertTrue(separate.error_line(stderr).startswith('yaml.constructor.ConstructorError'))
+
+    def test_falls_back_to_last_meaningful_line(self):
+        self.assertEqual(separate.error_line(b'first\n  second line\n   ^^^\n'), 'second line')
+        self.assertEqual(separate.error_line(b''), '')
