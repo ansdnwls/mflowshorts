@@ -8,7 +8,9 @@ If a track needs attribution, put the text YouTube shows in a .txt file with the
 import hashlib
 import os
 import random
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import audio_mixer
@@ -19,6 +21,8 @@ MOODS = ('긴장', '웃김', '감동', '잔잔', '신남')
 OTHER = '기타'
 AUDIO_LIBRARY = 'https://studio.youtube.com/channel/UC/music'
 VOLUME = 30
+RECENT_DAYS = 3  # Downloads files newer than this are offered for import
+PARTIAL = ('.crdownload', '.part', '.tmp', '.download')
 _DURATIONS = {}
 
 
@@ -63,9 +67,66 @@ def tracks():
     return found
 
 
+def downloads_folder():
+    return Path(os.environ.get('MFLOW_DOWNLOADS_DIR') or Path.home() / 'Downloads')
+
+
+def from_audio_library(path):
+    """Windows marks browser downloads with a Zone.Identifier stream naming the page they came from."""
+    try:
+        with open(str(path) + ':Zone.Identifier', encoding='utf-8', errors='replace') as stream:
+            mark = stream.read(4000)
+    except OSError:
+        return False
+    return 'studio.youtube.com' in mark
+
+
+def downloads():
+    """Audio files the browser saved to Downloads in the last few days (Audio Library "오프라인 저장")."""
+    root = downloads_folder()
+    if not root.is_dir():
+        return []
+    cutoff = time.time() - RECENT_DAYS * 86400
+    found = []
+    for path in root.iterdir():
+        try:
+            if (path.is_file() and path.suffix.lower() in AUDIO and not path.name.lower().endswith(PARTIAL)
+                    and path.stat().st_mtime >= cutoff and path.stat().st_size > 0):
+                found.append({'file': path.name, 'name': path.stem[:120], 'mtime': path.stat().st_mtime,
+                              'audio_library': from_audio_library(path)})
+        except OSError:
+            continue
+    return sorted(found, key=lambda item: -item['mtime'])[:20]
+
+
+def import_download(file_name, mood, attribution=''):
+    """Move one file from Downloads into music/<mood>/ (+ attribution .txt). Returns the new track."""
+    source = downloads_folder() / Path(str(file_name)).name
+    if Path(str(file_name)).name != str(file_name) or source.suffix.lower() not in AUDIO or not source.is_file():
+        raise ValueError('다운로드 폴더에서 그 곡을 찾을 수 없어요. 새로고침해 보세요.')
+    mood = mood if mood in MOODS else OTHER
+    target_dir = folder() / mood if mood in MOODS else folder()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / source.name
+    number = 2
+    while target.exists():
+        target = target_dir / f'{source.stem} ({number}){source.suffix}'
+        number += 1
+    shutil.move(str(source), str(target))
+    attribution = str(attribution or '').strip()[:500]
+    if attribution:
+        target.with_suffix('.txt').write_text(attribution + '\n', encoding='utf-8')
+    relative = target.relative_to(folder()).as_posix()
+    track = next((t for t in tracks() if t['path'] == target), None)
+    if not track:
+        raise ValueError(f'{relative} 로 옮겼지만 오디오로 읽지 못했어요. 파일이 다 받아졌는지 확인하세요.')
+    return {k: v for k, v in track.items() if k != 'path'}
+
+
 def state():
     return {'folder': str(folder()), 'library_url': AUDIO_LIBRARY, 'moods': list(MOODS) + [OTHER],
-            'tracks': [{k: v for k, v in t.items() if k != 'path'} for t in tracks()]}
+            'tracks': [{k: v for k, v in t.items() if k != 'path'} for t in tracks()],
+            'downloads_folder': str(downloads_folder()), 'downloads': downloads()}
 
 
 def use(project_id, track_id, volume=VOLUME):
