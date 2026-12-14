@@ -6,6 +6,7 @@ Python. Model code: ZFTurbo/Music-Source-Separation-Training (MIT), BandIt+ by K
 package __init__ files import (Lightning, asteroid, torchmetrics) is stubbed out.
 
 usage: python sfx_separate.py --msst DIR --checkpoint FILE --config FILE input.wav effects.wav
+       python sfx_separate.py --msst DIR --checkpoint FILE --config FILE --check   (load the model only)
 """
 import argparse
 import sys
@@ -16,6 +17,18 @@ import numpy as np
 import soundfile
 import torch
 import yaml
+
+
+class ConfigLoader(yaml.SafeLoader):
+    """SafeLoader plus !!python/tuple, which the MSST configs use (e.g. mixup_probs)."""
+
+
+ConfigLoader.add_constructor('tag:yaml.org,2002:python/tuple',
+                             lambda loader, node: tuple(loader.construct_sequence(node)))
+
+
+def read_config(config_path):
+    return yaml.load(Path(config_path).read_text(encoding='utf-8'), Loader=ConfigLoader)
 
 
 def load_model(msst, config_path, checkpoint):
@@ -33,7 +46,7 @@ def load_model(msst, config_path, checkpoint):
         sys.modules['pytorch_lightning'] = lightning
     from models.bandit.core.model import MultiMaskMultiSourceBandSplitRNNSimple
 
-    config = yaml.safe_load(Path(config_path).read_text(encoding='utf-8'))
+    config = read_config(config_path)
     model = MultiMaskMultiSourceBandSplitRNNSimple(**config['model'])
     state = torch.load(checkpoint, map_location='cpu', weights_only=True)  # tensors only, no pickled code
     if isinstance(state, dict) and 'state_dict' in state:
@@ -71,11 +84,17 @@ def main(argv=None):
     parser.add_argument('--checkpoint', required=True)
     parser.add_argument('--config', required=True)
     parser.add_argument('--keep', default='effects', help='comma list of stems to keep (speech, music, effects)')
-    parser.add_argument('input')
-    parser.add_argument('output')
+    parser.add_argument('--check', action='store_true', help='load config and weights, then exit')
+    parser.add_argument('input', nargs='?')
+    parser.add_argument('output', nargs='?')
     args = parser.parse_args(argv)
+    if not args.check and not (args.input and args.output):
+        parser.error('input and output are required')
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     model, config = load_model(args.msst, args.config, args.checkpoint)
+    if args.check:
+        print(f"ok device={device} stems={','.join(config['model']['stems'])}")
+        return
     model.to(device)
     audio, rate = soundfile.read(args.input, dtype='float32', always_2d=True)
     if rate != config['audio']['sample_rate']:

@@ -14,6 +14,7 @@ The result is one WAV over the whole source, in source time, stored as audio/bac
 The mixer cuts it with the same cuts as the original sound.
 """
 import json
+import re
 import os
 import subprocess
 import tempfile
@@ -114,6 +115,16 @@ def extract(source, output, rate=44100):
     )
 
 
+def error_line(stderr):
+    """The most telling line of a crashed tool's stderr (the exception line, not a trailing '^')."""
+    lines = [line.strip() for line in stderr.decode('utf-8', 'replace').splitlines() if line.strip()]
+    for line in reversed(lines):
+        if re.match(r'^[\w.]*(Error|Exception|Exit)\b', line) or re.match(r'^[\w.]+(Error|Exception):', line):
+            return line[:200]
+    meaningful = [line for line in lines if set(line) - set('^~ ')]
+    return (meaningful[-1] if meaningful else '')[:200]
+
+
 def run_demucs(python, wav, folder, log=None):
     command = [str(python), '-m', 'demucs.separate', '--two-stems', 'vocals', '-n', 'htdemucs',
                '--clip-mode', 'clamp', '-o', str(folder), '--filename', '{stem}.{ext}', str(wav)]
@@ -123,8 +134,7 @@ def run_demucs(python, wav, folder, log=None):
         Path(log).write_bytes(result.stdout[-20000:] + b'\n' + result.stderr[-20000:])
     found = sorted(Path(folder).rglob('no_vocals.wav'))
     if result.returncode or not found:
-        tail = result.stderr.decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
-        raise ValueError(f'AI 음성 분리가 실패했어요. {tail[0][:200]} (data/projects/…/audio/separate.log 확인)')
+        raise ValueError(f'AI 음성 분리가 실패했어요. {error_line(result.stderr)} (data/projects/…/audio/separate.log 확인)')
     return found[0]
 
 
@@ -168,8 +178,7 @@ def separate_now(project_id, engine_name=None, log=None):
                                   capture_output=True, timeout=3600, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
             (stem.parent / 'separate.log').write_bytes(done.stdout[-20000:] + b'\n' + done.stderr[-20000:])
             if done.returncode or not result.is_file():
-                tail = done.stderr.decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
-                raise ValueError(f'효과음 분리가 실패했어요. {tail[0][:200]} (프로젝트 audio\\separate.log 확인)')
+                raise ValueError(f'효과음 분리가 실패했어요. {error_line(done.stderr)} (프로젝트 audio\\separate.log 확인)')
             args = ['-i', str(result)]
             graph = ['-af', 'aresample=48000']
         elif engine_name == 'demucs':

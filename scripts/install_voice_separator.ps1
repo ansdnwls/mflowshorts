@@ -77,6 +77,11 @@ function Test-Effects {
     if (-not (Test-Path -LiteralPath $SfxPointer)) { return $false }
     $out = @(& $VenvPython -c "import torch, torchaudio, librosa, spafe, soundfile, yaml, numpy" 2>&1)
     if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }; return $false }
+    # Load the real config and weights once, so [OK] means the model actually starts.
+    $sfx = Get-Content -LiteralPath $SfxPointer -Raw -Encoding UTF8 | ConvertFrom-Json
+    $script = Join-Path $ProjectRoot 'scripts\sfx_separate.py'
+    $out = @(& $VenvPython $script --msst $sfx.msst --checkpoint $sfx.checkpoint --config $sfx.config --check 2>&1)
+    if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }; return $false }
     Write-Ok '효과음 분리 준비됨 (대사/음악/효과음 → 효과음만 남김)'
     return $true
 }
