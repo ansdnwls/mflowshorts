@@ -101,8 +101,27 @@ async function loadMusic(){
   else if(mood){const first=musicState.tracks.find(t=>t.mood===mood);if(first)select.value=first.id;}
   $('#music-use').disabled=!musicState.tracks.length;
   $('#music-library-link').href=musicState.library_url;
-  $('#music-hint').textContent=`받은 곡은 ${musicState.folder}\\긴장 처럼 분위기 폴더에 넣으세요. 저작자 표시가 필요한 곡은 같은 이름의 .txt에 표시 문구를 넣으면 게시 설명에 들어가요.`;
+  $('#music-hint').textContent=`오디오 보관함에서 "오프라인 저장"을 누르고 이 화면으로 돌아오면, 다운로드 폴더의 새 곡이 아래에 떠요. 분위기를 고르고 가져오면 ${musicState.folder} 의 분위기 폴더로 옮겨져요.`;
+  renderMusicDownloads();
 }
+function renderMusicDownloads(){
+  const box=$('#music-downloads'),list=musicState?.downloads||[];
+  if(!list.length){box.innerHTML='';return;}
+  const mood=geminiDraft()?.mood||'잔잔',moods=musicState.moods.filter(m=>m!=='기타');
+  box.innerHTML=`<b>다운로드 폴더의 새 곡 ${list.length}개</b>${list.map((d,i)=>`<div class="music-download" data-music-file="${i}"><span class="music-download-name" title="${esc(d.file)}">${d.audio_library?'<small class="tag">YouTube 보관함</small> ':''}${esc(d.name)}</span><select aria-label="분위기">${moods.map(m=>`<option${m===mood?' selected':''}>${esc(m)}</option>`).join('')}</select><input maxlength="500" placeholder="저작자 표시 문구 (CC 곡만, 없으면 비워 두기)" aria-label="저작자 표시 문구"><button type="button" class="outline" data-music-import="use">가져와서 깔기</button><button type="button" class="text-button" data-music-import="keep">가져오기만</button></div>`).join('')}`;
+}
+$('#music-downloads').addEventListener('click',async e=>{
+  const button=e.target.closest('[data-music-import]');if(!button)return;
+  const row=button.closest('[data-music-file]'),d=musicState.downloads[Number(row.dataset.musicFile)],id=geminiProject,use=button.dataset.musicImport==='use';
+  row.querySelectorAll('button').forEach(b=>b.disabled=true);
+  try{if(use)await geminiPrepare();
+    const result=await request('/api/music/import',{file:d.file,mood:row.querySelector('select').value,attribution:row.querySelector('input').value,id:use?id:null,use});
+    await loadMusic();if(result.imported)$('#music-track').value=result.imported.id;
+    if(use)await musicChanged(id,result);else message(result.message);
+  }catch(error){message(error.message);row.querySelectorAll('button').forEach(b=>b.disabled=false);}
+});
+// Coming back from the YouTube Studio tab: look for the file that was just saved.
+window.addEventListener('focus',()=>{if(geminiProject&&$('#production-dialog').open)loadMusic().catch(()=>{});});
 const loadGeminiBase=window.loadGemini;
 window.loadGemini=async id=>{await loadGeminiBase(id);await loadMusic().catch(e=>message(e.message));};
 async function musicChanged(id,result){await refreshProduction();if(id===activeProject&&$('#production-dialog').open)fillProduction(id,true);message(result.message);}

@@ -553,6 +553,12 @@ class Handler(BaseHTTPRequestHandler):
                                                      data.get('volume',100)),202)
             if self.path == '/api/music/use':
                 return self.send_json(music_library.use(str(data.get('id','')),data.get('track'),data.get('volume',music_library.VOLUME)))
+            if self.path == '/api/music/import':
+                track=music_library.import_download(data.get('file',''),data.get('mood'),data.get('attribution',''))
+                if data.get('id') and data.get('use'):
+                    result=music_library.use(str(data.get('id')),track['id'])
+                    return self.send_json({**result,'imported':track})
+                return self.send_json({'message':f"'{track['name']}'을(를) music\\{track['mood']} 폴더로 옮겼어요.",'imported':track})
             if self.path == '/api/music/remove':
                 return self.send_json(music_library.remove(str(data.get('id',''))))
             if self.path == '/api/separate/use':

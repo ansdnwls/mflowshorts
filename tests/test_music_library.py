@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tempfile
@@ -33,7 +34,8 @@ class MusicLibraryTests(unittest.TestCase):
             change = patch.object(module, name, value)
             change.start()
             self.addCleanup(change.stop)
-        env = patch.dict('os.environ', {'MFLOW_MUSIC_DIR': str(self.root / 'music')})
+        env = patch.dict('os.environ', {'MFLOW_MUSIC_DIR': str(self.root / 'music'),
+                                        'MFLOW_DOWNLOADS_DIR': str(self.root / 'Downloads')})
         env.start()
         self.addCleanup(env.stop)
         app.init()
@@ -65,6 +67,40 @@ class MusicLibraryTests(unittest.TestCase):
         self.assertEqual((found['Chase']['mood'], found['loose']['mood']), ('긴장', '기타'))
         self.assertEqual(found['Chase']['attribution'], 'Chase by Someone (YouTube Audio Library)')
         self.assertAlmostEqual(found['Chase']['duration'], 20, delta=0.2)
+
+    def download(self, name, age_days=0):
+        path = self.root / 'Downloads' / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=660:duration=8',
+                        '-c:a', 'libmp3lame', str(path)], check=True, capture_output=True, timeout=60)
+        if age_days:
+            old = path.stat().st_mtime - age_days * 86400
+            os.utime(path, (old, old))
+        return path
+
+    def test_recent_downloads_are_offered_and_imported_into_a_mood_folder(self):
+        self.download('Slow Burn - Zenith Bikini.mp3')
+        self.download('Old Song.mp3', age_days=10)
+        (self.root / 'Downloads' / 'notes.txt').write_text('x', encoding='utf-8')
+        (self.root / 'Downloads' / 'half.mp3.crdownload').write_bytes(b'x')
+        offered = music_library.state()['downloads']
+        self.assertEqual([d['file'] for d in offered], ['Slow Burn - Zenith Bikini.mp3'])
+        track = music_library.import_download('Slow Burn - Zenith Bikini.mp3', '긴장', 'Slow Burn by Zenith Bikini')
+        self.assertEqual((track['mood'], track['attribution']), ('긴장', 'Slow Burn by Zenith Bikini'))
+        self.assertTrue((self.root / 'music' / '긴장' / 'Slow Burn - Zenith Bikini.mp3').is_file())
+        self.assertFalse((self.root / 'Downloads' / 'Slow Burn - Zenith Bikini.mp3').exists())
+        self.assertEqual(music_library.state()['downloads'], [])
+        self.download('Slow Burn - Zenith Bikini.mp3')  # same name again: kept apart, not overwritten
+        again = music_library.import_download('Slow Burn - Zenith Bikini.mp3', '긴장')
+        self.assertEqual((again['name'], again['mood']), ('Slow Burn - Zenith Bikini (2)', '긴장'))
+        self.download('Other.mp3')
+        self.assertEqual(music_library.import_download('Other.mp3', 'unknown')['mood'], '기타')
+
+    def test_import_refuses_paths_outside_downloads(self):
+        self.download('a.mp3')
+        for name in ('../music/a.mp3', '..\\a.mp3', 'missing.mp3', 'notes.txt'):
+            with self.assertRaises(ValueError):
+                music_library.import_download(name, '긴장')
 
     def test_use_puts_the_track_under_the_voice_and_credits_it(self):
         self.track('웃김/Bounce.mp3', note='Bounce - Artist')
