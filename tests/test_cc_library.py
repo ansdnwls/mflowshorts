@@ -15,9 +15,9 @@ import project_import
 import share_import
 
 
-def item(video_id, views, license_='creativeCommon', channel='원작자 채널', published='2026-11-01T00:00:00Z'):
+def item(video_id, views, license_='creativeCommon', channel='원작자 채널', published='2026-11-01T00:00:00Z', channel_id='UC1'):
     return {'id': video_id,
-            'snippet': {'title': f'영상 {video_id}', 'channelTitle': channel, 'channelId': 'UC1',
+            'snippet': {'title': f'영상 {video_id}', 'channelTitle': channel, 'channelId': channel_id,
                         'publishedAt': published, 'defaultAudioLanguage': 'ko',
                         'thumbnails': {'high': {'url': f'https://i.ytimg.com/vi/{video_id}/hq.jpg'}}},
             'statistics': {'viewCount': str(views), 'likeCount': '10'},
@@ -26,12 +26,16 @@ def item(video_id, views, license_='creativeCommon', channel='원작자 채널',
 
 
 class FakeYouTube:
-    def __init__(self, videos):
+    def __init__(self, videos, channels=None):
         self.videos = {v['id']: v for v in videos}
+        self.channels = {'UC1': {'subscriberCount': '1000', 'hiddenSubscriberCount': False}} if channels is None else channels
         self.calls = []
 
     def __call__(self, endpoint, params):
         self.calls.append((endpoint, dict(params)))
+        if endpoint == 'channels':
+            return {'items': [{'id': key, 'statistics': self.channels[key]}
+                              for key in params['id'].split(',') if key in self.channels]}
         if endpoint == 'search':
             return {'items': [{'id': {'videoId': key}} for key in self.videos]}
         return {'items': [self.videos[key] for key in params['id'].split(',') if key in self.videos]}
@@ -61,7 +65,7 @@ class CCTests(unittest.TestCase):
         result = cc_library.search({'q': '강아지', 'days': 30, 'region': 'KR', 'language': 'ko'}, self.api)
         self.assertEqual(sorted(result['video_ids']), ['AAAAAAAAAA1', 'BBBBBBBBBB2'])
         self.assertEqual(result['dropped'], 1)
-        self.assertEqual(result['units'], 101)
+        self.assertEqual(result['units'], 102)
         search = self.api.calls[0][1]
         self.assertEqual((search['videoLicense'], search['order'], search['type']), ('creativeCommon', 'viewCount', 'video'))
         self.assertEqual((search['regionCode'], search['relevanceLanguage'], search['q']), ('KR', 'ko', '강아지'))
@@ -69,9 +73,9 @@ class CCTests(unittest.TestCase):
         self.assertEqual(self.api.calls[1][1]['part'], 'snippet,statistics,contentDetails,status')
         again = cc_library.search({'q': '강아지', 'days': 30, 'region': 'KR', 'language': 'ko'}, self.api)
         self.assertTrue(again['cached'])
-        self.assertEqual(len(self.api.calls), 2)
+        self.assertEqual(len(self.api.calls), 3)
         cc_library.search({'q': '강아지', 'days': 30, 'region': 'KR', 'language': 'ko'}, self.api, force=True)
-        self.assertEqual(len(self.api.calls), 4)
+        self.assertEqual(len(self.api.calls), 5)  # subscriber counts are reused for a day
 
     def test_state_lists_only_cc_and_counts_quota(self):
         result = cc_library.search({'days': 0}, self.api)
@@ -83,7 +87,40 @@ class CCTests(unittest.TestCase):
         self.assertEqual((video['views'], video['duration'], video['language']), (9000, 245, 'ko'))
         self.assertIn('CC BY 3.0', video['attribution'])
         self.assertIn('https://www.youtube.com/watch?v=BBBBBBBBBB2', video['attribution'])
-        self.assertEqual(state['units_24h'], 101)
+        self.assertEqual(state['units_24h'], 102)
+        self.assertEqual((video['subscribers'], video['ratio']), (1000, 9.0))
+
+    def test_views_per_subscriber_and_unknown_counts(self):
+        api = FakeYouTube([item('AAAAAAAAAA1', 50000, channel_id='UCsmall'), item('BBBBBBBBBB2', 90000, channel_id='UChidden'),
+                           item('CCCCCCCCCC3', 7000, channel_id='UCgone'), item('DDDDDDDDDD4', 300, channel_id='UCzero'),
+                           item('EEEEEEEEEE5', 123456, channel_id='UCbig')],
+                          {'UCsmall': {'subscriberCount': '2000'}, 'UChidden': {'hiddenSubscriberCount': True},
+                           'UCzero': {'subscriberCount': '0'}, 'UCbig': {'subscriberCount': '1000000'}})
+        result = cc_library.search({'days': 0}, api)
+        self.assertEqual([c[0] for c in api.calls], ['search', 'videos', 'channels'])
+        self.assertEqual(sorted(api.calls[2][1]['id'].split(',')), ['UCbig', 'UCgone', 'UChidden', 'UCsmall', 'UCzero'])
+        videos = {v['id']: v for v in cc_library.state(result['key'])['videos']}
+        self.assertEqual(videos['AAAAAAAAAA1']['ratio'], 25.0)
+        self.assertEqual(videos['EEEEEEEEEE5']['ratio'], 0.12)
+        hidden = videos['BBBBBBBBBB2']
+        self.assertEqual((hidden['subscribers'], hidden['subscribers_hidden'], hidden['ratio']), (None, True, None))
+        gone = videos['CCCCCCCCCC3']
+        self.assertEqual((gone['subscribers'], gone['subscribers_hidden'], gone['ratio']), (None, False, None))
+        self.assertEqual((videos['DDDDDDDDDD4']['subscribers'], videos['DDDDDDDDDD4']['ratio']), (0, None))
+
+    def test_channel_lookup_failure_keeps_search(self):
+        def failing(endpoint, params):
+            if endpoint == 'channels':
+                raise ValueError('quota')
+            return self.api(endpoint, params)
+        result = cc_library.search({'days': 0}, failing)
+        self.assertEqual(sorted(result['video_ids']), ['AAAAAAAAAA1', 'BBBBBBBBBB2'])
+        self.assertTrue(all(v['ratio'] is None for v in cc_library.state(result['key'])['videos']))
+        again = cc_library.search({'days': 0}, self.api)  # cached result fills the missing counts once
+        self.assertTrue(again['cached'])
+        self.assertEqual(again['units'], 1)
+        self.assertTrue(all(v['ratio'] is not None for v in cc_library.state(result['key'])['videos']))
+        self.assertEqual(cc_library.search({'days': 0}, self.api)['units'], 0)
 
     def test_invalid_conditions_are_rejected(self):
         for bad in ({'days': 2}, {'region': 'XX'}, {'duration': 'long'}, {'pages': 4}, {'q': 'x' * 101}, {'days': 'a'}):
