@@ -28,6 +28,7 @@ import cc_library
 import gemini_ai
 import separate
 import combo
+import remake
 import music_library
 import os
 import sqlite3
@@ -466,10 +467,10 @@ class Handler(BaseHTTPRequestHandler):
             with path.open('rb') as file: shutil.copyfileobj(file,self.wfile)
             return
         if self.path == '/api/cc/state' or self.path.startswith('/api/cc/state?'):
-            cc_library.sync_render_status();combo.sync()
+            cc_library.sync_render_status();combo.sync();remake.sync()
             key=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get('key',[''])[0]
             return self.send_json({**cc_library.state(key),'api_ready':bool(os.environ.get('YOUTUBE_API_KEY')),'gemini_ready':gemini_ai.configured(),
-                                   'media_installed':MEDIA_PYTHON.is_file(),'combos':combo.jobs()})
+                                   'media_installed':MEDIA_PYTHON.is_file(),'combos':combo.jobs(),'remakes':remake.jobs()})
         if self.path == '/api/state': return self.send_json(state())
         if self.path == '/api/export':
             snapshot = state()
@@ -483,7 +484,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('Content-Type','text/csv; charset=utf-8'); self.send_header('Content-Disposition','attachment; filename=mflow-videos.csv'); self.end_headers(); self.wfile.write(body); return
         files = {'/':'index.html','/app.js':'app.js','/style.css':'style.css','/production.js':'production.js',
                  '/ranking':'ranking.html','/ranking.js':'ranking.js',
-                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/gemini.js':'gemini.js','/timeline-live.js':'timeline-live.js'}
+                 '/scene-analysis.js':'scene-analysis.js','/materials.js':'materials.js','/cc.js':'cc.js','/make.js':'make.js','/gemini.js':'gemini.js','/timeline-live.js':'timeline-live.js'}
         name = files.get(self.path)
         if not name: return self.send_error(404)
         body = (ROOT/'web'/name).read_bytes()
@@ -652,6 +653,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(cc_library.search(data,youtube,bool(data.get('force'))))
             if self.path == '/api/cc/combo':
                 return self.send_json(combo.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
+            if self.path == '/api/make/route':
+                return self.send_json(remake.route(data.get('link',''),youtube if os.environ.get('YOUTUBE_API_KEY') else None))
+            if self.path == '/api/make/remake':
+                return self.send_json(remake.start(data,youtube if os.environ.get('YOUTUBE_API_KEY') else None,
+                                                   ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/cc/start':
                 return self.send_json(cc_library.start(data,youtube,ROOT/'media_worker.py',MEDIA_PYTHON),202)
             if self.path == '/api/media/jobs': return self.send_json({'job_id':start_media_job(data)},202)
