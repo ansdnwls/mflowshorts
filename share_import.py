@@ -3,22 +3,28 @@ import re
 from urllib import error, parse, request
 
 
-LABELS = {'Bilibili':'빌리빌리','Douyin':'도우인','Xiaohongshu':'샤오홍슈','Kuaishou':'콰이쇼우','YouTube':'유튜브'}
+LABELS = {'Bilibili':'빌리빌리','Douyin':'도우인','Xiaohongshu':'샤오홍슈','Kuaishou':'콰이쇼우','YouTube':'유튜브',
+          'TikTok':'틱톡','Instagram':'인스타그램'}
 YOUTUBE_HOSTS = {'www.youtube.com','youtube.com','m.youtube.com'}
 YOUTUBE_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 SHORT = {'b23.tv':'Bilibili','v.douyin.com':'Douyin','xhslink.com':'Xiaohongshu',
-         'www.xhslink.com':'Xiaohongshu','v.kuaishou.com':'Kuaishou'}
+         'www.xhslink.com':'Xiaohongshu','v.kuaishou.com':'Kuaishou',
+         'vm.tiktok.com':'TikTok','vt.tiktok.com':'TikTok'}
 HOSTS = {
     'Bilibili': {'www.bilibili.com','m.bilibili.com','bilibili.com'},
     'Douyin': {'www.douyin.com','douyin.com','m.douyin.com','www.iesdouyin.com','iesdouyin.com'},
     'Xiaohongshu': {'www.xiaohongshu.com','xiaohongshu.com','www.rednote.com','rednote.com'},
     'Kuaishou': {'www.kuaishou.com','kuaishou.com','m.kuaishou.com'},
+    'TikTok': {'www.tiktok.com','tiktok.com','m.tiktok.com'},
+    'Instagram': {'www.instagram.com','instagram.com','m.instagram.com'},
 }
 CANONICAL = {
     'Bilibili': r'/video/(?:BV[0-9A-Za-z]{10}|av[0-9]{1,24})',
     'Douyin': r'/(?:share/)?video/[0-9]{8,24}',
     'Xiaohongshu': r'/(?:explore|discovery/item)/[0-9a-fA-F]{24}',
     'Kuaishou': r'/short-video/[0-9A-Za-z_-]{3,80}',
+    'TikTok': r'/@[A-Za-z0-9_.-]{1,40}/video/[0-9]{8,24}',
+    'Instagram': r'/(?:[A-Za-z0-9_.]{1,30}/)?(?:reels?|p)/[A-Za-z0-9_-]{5,40}',
 }
 URL = re.compile(r'https?://[^\s<>"\u3000「」【】《》。，；！？]+',re.I)
 RIGHTS_LIMIT = 500
@@ -69,11 +75,15 @@ def classify(url):
             # Keep only the navigation fields emitted by the share page.
             fields=('cc','kpf','kpn','shareMethod','subBiz','shareId','shareToken','source','shareMode','efid','shareObjectId')
             kept={key:query[key] for key in fields if re.fullmatch(r'[A-Za-z0-9_-]{1,100}',query.get(key,''))}
+        if platform in ('TikTok','Instagram'):
+            kept={}
+        if platform=='Instagram':
+            path='/reel/'+path.rsplit('/',1)[-1]+'/'
         domain=('www.rednote.com' if host in ('rednote.com','www.rednote.com') else
                 {'Bilibili':'www.bilibili.com','Douyin':'www.douyin.com','Xiaohongshu':'www.xiaohongshu.com',
-                 'Kuaishou':'www.kuaishou.com'}[platform])
+                 'Kuaishou':'www.kuaishou.com','TikTok':'www.tiktok.com','Instagram':'www.instagram.com'}[platform])
         return platform,parse.urlunsplit(('https',domain,path,parse.urlencode(kept),'')),False
-    raise ValueError('샤오홍슈·도우인·콰이쇼우·빌리빌리·유튜브의 개별 영상 공유 링크를 입력하세요.')
+    raise ValueError('유튜브·틱톡·인스타그램·도우인·샤오홍슈·콰이쇼우·빌리빌리의 개별 영상 링크를 입력하세요.')
 
 
 def youtube_url(video_id):
