@@ -360,3 +360,4 @@
 .music-panel{flex-wrap:wrap;align-items:center;margin-top:6px}.music-panel #music-hint{flex-basis:100%}.notice.warning{background:#fff4e5;border-color:#f3c98b;color:#8a4b00}
 
 .music-downloads{flex-basis:100%;display:grid;gap:6px}.music-downloads:empty{display:none}.music-download{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.music-download-name{flex:1 1 180px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.music-download input{flex:2 1 220px}
+.cc-ratio span{display:block;font-size:10px}.cc-ratio.hot b{color:#c2410c}.cc-ratio.unknown{color:var(--muted)}

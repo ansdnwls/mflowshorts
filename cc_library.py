@@ -1,7 +1,8 @@
 """YouTube Creative Commons dashboard: find CC BY videos, verify the license, turn one into a Short.
 
 Quota (YouTube Data API, 10,000 units a day by default):
-  search.list = 100 units per page of 50, videos.list = 1 unit per 50 ids.
+  search.list = 100 units per page of 50, videos.list = 1 unit per 50 ids,
+  channels.list = 1 unit per 50 channels (subscriber counts for the views-per-subscriber sort).
 Search results are cached for CACHE_HOURS so reloading the dashboard costs nothing.
 """
 import datetime as dt
@@ -21,7 +22,8 @@ UTC = dt.timezone.utc
 CONNECT = None
 CACHE_HOURS = 6
 LICENSE_RECHECK_HOURS = 24
-SEARCH_UNITS, VIDEOS_UNITS = 100, 1
+SEARCH_UNITS, VIDEOS_UNITS, CHANNELS_UNITS = 100, 1, 1
+CHANNEL_RECHECK_HOURS = 24
 DAYS = (0, 1, 3, 7, 14, 30, 90, 365)
 REGIONS = ('ALL', 'KR', 'US', 'JP', 'TW', 'GB', 'IN')
 LANGUAGES = ('', 'ko', 'en', 'ja', 'zh', 'es')
@@ -42,7 +44,9 @@ def init(connect):
           CREATE TABLE IF NOT EXISTS cc_searches (key TEXT PRIMARY KEY, query TEXT, video_ids TEXT,
             units INTEGER, fetched_at TEXT);
           CREATE TABLE IF NOT EXISTS cc_jobs (project_id TEXT PRIMARY KEY, video_id TEXT, mode TEXT,
-            status TEXT, message TEXT, created_at TEXT, updated_at TEXT);''')
+            status TEXT, message TEXT, created_at TEXT, updated_at TEXT);
+          CREATE TABLE IF NOT EXISTS cc_channels (id TEXT PRIMARY KEY, subscribers INTEGER,
+            hidden INTEGER, checked_at TEXT);''')
 
 
 def now():
@@ -85,7 +89,15 @@ def search(data, youtube, force=False):
     with CONNECT() as con:
         cached = con.execute('SELECT * FROM cc_searches WHERE key=?', (key,)).fetchone()
     if cached and not force and (dt.datetime.now(UTC) - dt.datetime.fromisoformat(cached['fetched_at'])).total_seconds() < CACHE_HOURS * 3600:
-        return {'key': key, 'cached': True, 'video_ids': json.loads(cached['video_ids']), 'units': 0,
+        ids = json.loads(cached['video_ids'])
+        try:  # results saved before subscriber counts existed get them once, for 1 unit per 50 channels
+            units = channels(channel_ids(ids), youtube)
+        except ValueError:
+            units = 0
+        if units:
+            with CONNECT() as con:
+                con.execute('UPDATE cc_searches SET units=units+? WHERE key=?', (units, key))
+        return {'key': key, 'cached': True, 'video_ids': ids, 'units': units,
                 'fetched_at': cached['fetched_at']}
     params = {'part': 'id', 'type': 'video', 'videoLicense': 'creativeCommon', 'order': 'viewCount',
               'maxResults': 50, 'videoDuration': conditions['duration'], 'fields': 'nextPageToken,items/id/videoId'}
@@ -111,6 +123,10 @@ def search(data, youtube, force=False):
             break
     verified, extra = refresh(found, youtube)
     units += extra
+    try:
+        units += channels(channel_ids(verified), youtube)
+    except ValueError:
+        pass  # the search still works; the ratio column shows 확인 불가
     stamp = now()
     with CONNECT() as con:
         con.execute('INSERT OR REPLACE INTO cc_searches VALUES (?,?,?,?,?)',
@@ -152,6 +168,49 @@ def save(video, stamp):
     return license_ == 'creativeCommon'
 
 
+def channel_ids(video_ids):
+    if not video_ids:
+        return []
+    with CONNECT() as con:
+        marks = ','.join('?' * len(video_ids))
+        rows = con.execute(f'SELECT DISTINCT channel_id FROM cc_videos WHERE id IN ({marks})', list(video_ids))
+        return [row['channel_id'] for row in rows if row['channel_id']]
+
+
+def channels(ids, youtube, force=False):
+    """Store subscriber counts for channels not checked in CHANNEL_RECHECK_HOURS. Returns API units used.
+
+    YouTube omits subscriberCount when the owner hides it (hiddenSubscriberCount); that is kept as
+    unknown, never guessed. Public counts are rounded by YouTube to three significant figures.
+    """
+    since = (dt.datetime.now(UTC) - dt.timedelta(hours=CHANNEL_RECHECK_HOURS)).isoformat()
+    with CONNECT() as con:
+        fresh = {row['id'] for row in con.execute('SELECT id FROM cc_channels WHERE checked_at>=?', (since,))}
+    todo = list(dict.fromkeys(i for i in ids if i and (force or i not in fresh)))
+    units, stamp = 0, now()
+    for offset in range(0, len(todo), 50):
+        batch = todo[offset:offset + 50]
+        result = youtube('channels', {'part': 'statistics', 'id': ','.join(batch), 'maxResults': 50})
+        units += CHANNELS_UNITS
+        found = {item.get('id'): item.get('statistics') or {} for item in result.get('items', [])}
+        with CONNECT() as con:
+            for channel_id in batch:
+                stats = found.get(channel_id)
+                count = str((stats or {}).get('subscriberCount', ''))
+                hidden = 1 if stats is not None and (stats.get('hiddenSubscriberCount') or not count.isdigit()) else 0
+                con.execute('INSERT OR REPLACE INTO cc_channels VALUES (?,?,?,?)',
+                            (channel_id, int(count) if count.isdigit() and not hidden else None, hidden, stamp))
+    return units
+
+
+def ratio(views, subscribers):
+    """Views divided by subscribers, or None when either is unknown or there are no subscribers."""
+    if views is None or not subscribers:
+        return None
+    value = views / subscribers
+    return round(value, 2 if value < 10 else 1)
+
+
 def watch_url(video_id):
     return share_import.youtube_url(video_id)
 
@@ -175,6 +234,7 @@ def state(key=''):
         searches = [dict(row) for row in con.execute('SELECT * FROM cc_searches ORDER BY fetched_at DESC LIMIT 20')]
         rows = {row['id']: dict(row) for row in con.execute("SELECT * FROM cc_videos WHERE license='creativeCommon'")}
         jobs = [dict(row) for row in con.execute('SELECT * FROM cc_jobs ORDER BY created_at DESC LIMIT 100')]
+        subs = {row['id']: dict(row) for row in con.execute('SELECT * FROM cc_channels')}
     chosen = next((s for s in searches if s['key'] == key), None) if key else None
     ids = json.loads(chosen['video_ids']) if chosen else list(rows)
     current = dt.datetime.now(UTC)
@@ -189,6 +249,10 @@ def state(key=''):
         except (AttributeError, ValueError):
             age = None
         video['views_per_day'] = round(video['views'] / age) if age and video['views'] is not None else None
+        channel = subs.get(video['channel_id']) or {}
+        video['subscribers'] = channel.get('subscribers')
+        video['subscribers_hidden'] = bool(channel.get('hidden'))
+        video['ratio'] = ratio(video['views'], video['subscribers'])
         video['url'] = watch_url(video_id)
         video['attribution'] = attribution(video)
         videos.append(video)
